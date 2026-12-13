@@ -1,12 +1,14 @@
 import os, sqlite3, time
 
+import config as C
+
 _conn = None
 
 def conn():
     global _conn
     if _conn is None:
-        os.makedirs(os.path.dirname(os.DB_PATH) or ".", exist_ok=True)
-        _conn = sqlite3.connect(os.DB_PATH, check_same_thread=False, timeout=15)
+        os.makedirs(os.path.dirname(C.DB_PATH) or ".", exist_ok=True)
+        _conn = sqlite3.connect(C.DB_PATH, check_same_thread=False, timeout=15)
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA busy_timeout=15000")
         _conn.execute("PRAGMA journal_mode=WAL")
@@ -87,7 +89,7 @@ def transcript(uid):
 
 def backup():
     import datetime, glob
-    d = os.path.join(os.path.dirname(os.DB_PATH) or ".", "backups")
+    d = os.path.join(os.path.dirname(C.DB_PATH) or ".", "backups")
     os.makedirs(d, exist_ok=True)
     conn().execute("PRAGMA wal_checkpoint(TRUNCATE)")
     name = os.path.join(d, "bot-" + datetime.datetime.now().strftime("%Y%m%d-%H%M") + ".db")
