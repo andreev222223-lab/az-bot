@@ -1,5 +1,9 @@
-import json, time
+"""ai.py — Venice: разбор реплики и живая подводка."""
+import json
+import time
+
 import httpx
+
 import config as C
 import db
 
@@ -15,16 +19,16 @@ BREAK_HITS = 0
 BREAK_UNTIL = 0.0
 
 
-def healthy() -> bool:
+def healthy():
     return time.time() >= BREAK_UNTIL
 
 
-def _ok() -> None:
+def _ok():
     global BREAK_HITS
     BREAK_HITS = 0
 
 
-def _bad() -> None:
+def _bad():
     global BREAK_HITS, BREAK_UNTIL
     BREAK_HITS += 1
     if BREAK_HITS >= BREAK_LIMIT:
@@ -32,7 +36,7 @@ def _bad() -> None:
         BREAK_HITS = 0
 
 
-def state() -> dict:
+def state():
     left = int(BREAK_UNTIL - time.time())
     return {"ok": left <= 0, "hits": BREAK_HITS, "left": max(left, 0)}
 
@@ -66,7 +70,7 @@ def allow(uid):
         return False
     day = time.strftime("%Y%m%d")
     glob = int(db.get_meta("ai:g:" + day) or 0)
-    if glob >= getattr(C, "AI_GLOBAL_DAILY", 800):
+    if glob >= C.AI_GLOBAL_DAILY:
         return False
     key = "ai:%s:%s" % (uid, day)
     n = int(db.get_meta(key) or 0)
