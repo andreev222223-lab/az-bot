@@ -190,7 +190,8 @@ def stats():
 def touch_stage(uid, stage):
     _ensure("stage_log", "CREATE TABLE IF NOT EXISTS stage_log("
                          "id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, stage TEXT, ts INTEGER)")
-    _write("INSERT INTO stage_log(uid, stage, ts) VALUES(?,?,?)", (uid, stage, int(time.time())))
+    _write("INSERT OR IGNORE INTO stage_log(uid, stage, ts) VALUES(?,?,?)", (uid, stage, int(time.time())))
+
 
 
 def files_add(uid, path, kind):
@@ -204,3 +205,45 @@ def files_of(uid):
         return [dict(r) for r in conn().execute("SELECT * FROM files WHERE uid=?", (uid,))]
     except Exception:
         return []
+
+# --- база знаний ---
+
+def _ensure_kb():
+    _ensure("kb", "CREATE TABLE IF NOT EXISTS kb("
+                  "id INTEGER PRIMARY KEY AUTOINCREMENT, q TEXT, a TEXT, keys TEXT, created INTEGER)")
+
+
+def kb_find(tow):
+    _ensure_kb()
+    low = (tow or "").lower()
+    if not low:
+        return None
+    for r in conn().execute("SELECT a, keys FROM kb ORDER BY id DESC"):
+        for k in (r["keys"] or "").split(","):
+            k = k.strip().lower()
+            if k and k in low:
+                return r["a"]
+    return None
+
+
+def kb_all():
+    _ensure_kb()
+    return [dict(r) for r in conn().execute("SELECT * FROM kb ORDER BY id DESC")]
+
+
+def kb_add(q, a, keys):
+    _ensure_kb()
+    _write("INSERT INTO kb(q, a, keys, created) VALUES(?,?,?,?)", (q, a, keys, int(time.time())))
+
+
+def kb_count():
+    _ensure_kb()
+    try:
+        return conn().execute("SELECT COUNT(*) FROM kb").fetchone()[0]
+    except Exception:
+        return 0
+
+
+def kb_del(i):
+    _ensure_kb()
+    _write("DELETE FROM kb WHERE id=?", (i,))
