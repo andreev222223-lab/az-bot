@@ -8,7 +8,7 @@ import config as C
 _conn = None
 _READY = set()
 
-FUNNEL = ("country", "basis", "has", "cats", "age", "exp", "target", "geo",
+FUNNEL = ("country", "basis", "has", "lic", "cats", "age", "exp", "target", "geo",
           "phone", "price_sent", "docs", "miss", "fix", "confirm_sent", "pay_sent",
           "human_until", "score")
 
@@ -87,7 +87,7 @@ def migrate():
     cols = _cols()
     for k, t in (("phone", "TEXT"), ("status", "TEXT DEFAULT 'bot'"), ("score", "INTEGER DEFAULT 0"),
                  ("human_until", "INTEGER DEFAULT 0"), ("confirm_sent", "INTEGER DEFAULT 0"),
-                 ("pay_sent", "INTEGER DEFAULT 0"), ("taken_by", "TEXT")):
+                 ("pay_sent", "INTEGER DEFAULT 0"), ("taken_by", "TEXT"), ("lic", "TEXT")):
         if k not in cols:
             try:
                 conn().execute("ALTER TABLE leads ADD COLUMN " + k + " " + t)
