@@ -162,8 +162,12 @@ def clean(got):
     if isinstance(v, str) and v.upper() in ENUM_COUNTRY:
         out["country"] = v.upper()
     v = got.get("basis")
-    if isinstance(v, str) and v in ENUM_BASIS:
-        out["basis"] = v
+    if isinstance(v, str):
+        k = v.strip().lower()
+        if k not in ENUM_BASIS:
+            k = next((code for rx, code in BASIS if re.search(rx, k, re.I)), None)
+        if k in ENUM_BASIS:
+            out["basis"] = k
     v = got.get("has")
     if v in (0, 1, "0", "1"):
         out["has"] = int(v)
@@ -370,6 +374,18 @@ def step_regex(cur, t):
         for v, rx in COUNTRY:
             if re.search(rx, t, re.I):
                 return v
+    if cur == "basis":
+        for rx, v in BASIS:
+            if re.search(rx, t, re.I):
+                return v
+    short = len(t.split()) <= 3
+    if cur == "has" and short:
+        if re.match(r"^\s*(нет|неа|нема|не[тм]у)\b", t, re.I) or NO_LIC.search(t):
+            return 0
+        if re.match(r"^\s*(да|есть|имеются|є)\b", t, re.I) or YES_LIC.search(t):
+            return 1
+    if cur == "cats" and short:
+        return cats_from(t)
     return None
 
 
@@ -442,7 +458,7 @@ async def answer(l, t):
             return ["__handoff__"]
         if cur in FIELDS and l.get(cur) in (None, ""):
             v = step_regex(cur, t)
-            if v:
+            if v is not None:
                 l[cur] = v
         m_ph = re.search(r"(\+?\d[\d\s\-()]{8,})", t)
         if m_ph and not l["phone"] and cur in ("commit", "phone", "confirm"):
