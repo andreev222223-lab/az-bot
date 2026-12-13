@@ -12,6 +12,9 @@ FUNNEL = ("country", "basis", "has", "cats", "age", "exp", "target", "geo",
           "phone", "price_sent", "docs", "miss", "fix", "confirm_sent", "pay_sent",
           "human_until", "score")
 
+# числовые счётчики: при сбросе обнуляются, а не в NULL
+ZERO = {"price_sent", "docs", "miss", "fix", "confirm_sent", "pay_sent", "human_until", "score"}
+
 
 def conn():
     global _conn
@@ -90,6 +93,13 @@ def migrate():
                 conn().execute("ALTER TABLE leads ADD COLUMN " + k + " " + t)
             except sqlite3.OperationalError:
                 pass
+    cols = _cols()
+    for k in ZERO:
+        if k in cols:
+            conn().execute("UPDATE leads SET " + k + "=0 WHERE " + k + " IS NULL")
+    conn().execute("UPDATE leads SET human_until=? "
+                   "WHERE status='human' AND (human_until IS NULL OR human_until=0)",
+                   (int(time.time()) + 24 * 3600,))
     conn().commit()
 
 
@@ -131,8 +141,10 @@ def reset(uid, sim=0):
     cols = _cols()
     clear = [k for k in FUNNEL if k in cols]
     sets = "stage='country'"
+    if "status" in cols:
+        sets += ",status='bot'"
     if clear:
-        sets += "," + ",".join(k + "=NULL" for k in clear)
+        sets += "," + ",".join(k + ("=0" if k in ZERO else "=NULL") for k in clear)
     sets += ",sim=?"
     _write("UPDATE leads SET " + sets + " WHERE uid=?", (sim, uid))
 
