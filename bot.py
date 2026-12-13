@@ -434,4 +434,77 @@ async def on_text(m: Message):
     if r == "flood":
         if time.time() - FLOOD_SAID.get(m.from_user.id, 0) > 45:
             FLOOD_SAID[m.from_user.id] = time.time()
-            await m
+            await m.answer(C.TXT["flood"])
+        return
+    if r == "gap":
+        await asyncio.sleep(0.4)
+    l = db.get(m.from_user.id)
+    l["name"] = m.from_user.full_name
+    l["uname"] = ("@" + m.from_user.username) if m.from_user.username else None
+    db.log(m.from_user.id, "u", m.text)
+    texts = answer(l, m.text)
+    db.rescore(l)
+    db.save(l)
+    db.touch_stage(m.from_user.id, l["stage"])
+    if texts == ["__handoff__"]:
+        await do_handoff(m, l)
+        return
+    await send_all(m, texts)
+
+@dp.errors()
+async def on_error(event: ErrorEvent):
+    logging.exception("handler")
+    try:
+        await bot.send_message(C.OWNER_ID, "Сбой: " + str(event.exception)[:300])
+    except Exception:
+        pass
+    return True
+
+async def daily_backup():
+    while True:
+        await asyncio.sleep(86400)
+        try:
+            logging.info("backup: %s", db.backup())
+        except Exception as e:
+            logging.warning("backup: %s", e)
+
+async def weekly_backup():
+    while True:
+        await asyncio.sleep(7 * 86400)
+        try:
+            p = db.backup()
+            await bot.send_document(C.OWNER_ID, FSInputFile(p), caption="Недельный бэкап")
+        except Exception as e:
+            logging.warning("offsite: %s", e)
+
+async def heartbeat():
+    while True:
+        db.set_meta("hb", int(time.time()))
+        await asyncio.sleep(300)
+
+async def alive_ping():
+    while True:
+        await asyncio.sleep(6 * 3600)
+        try:
+            await bot.send_message(C.OWNER_ID, "Работаю. Лидов в работе: " + str(len(db.fresh())))
+        except Exception as e:
+            logging.warning("ping: %s", e)
+
+async def main():
+    db.init()
+    db.migrate()
+    chk = db.integrity()
+    logging.info("integrity: %s", chk)
+    asyncio.create_task(daily_backup())
+    asyncio.create_task(weekly_backup())
+    asyncio.create_task(heartbeat())
+    asyncio.create_task(alive_ping())
+    try:
+        await bot.send_message(C.OWNER_ID, "Бот запущен. integrity: " + chk)
+    except Exception:
+        pass
+    await bot.delete_webhook(drop_pending_updates=True)
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
