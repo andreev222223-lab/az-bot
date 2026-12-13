@@ -340,58 +340,6 @@ async def answer(l, t):
         l["stage"] = "handoff"
         return ["__handoff__"]
 
-    for rx, key in [(REFUND, "refund"), (EXCHANGE, "exchange"), (ORIG, "orig"),
-                    (NOEXAM, "noexam"), (REQS, "reqs"), (REGISTRY, "registry"), (SCAM, "scam"),
-                    (OFFENCE, "offence"), (MED, "med"), (DOCSQ, "docs"),
-                    (CONTRACT, "contract"), (GUARANTEE, "guarantee"), (PAYSTAGE, "paystage")]:
-        if rx.search(low):
-            tail = ("\n\n" + C.ASK[l["stage"]]) if l["stage"] in ONB else ""
-            return [C.TXT[key] + tail]
-
-    if FRIEND.search(low) and l["stage"] != "country":
-        return [C.TXT["friend"]]
-    if REFERRAL.search(low):
-        return [C.TXT["referral"]]
-    if TERMS.search(low) and not PRICEQ.search(low):
-        return [C.TXT["terms"]]
-    if CATLIKE.search(low) and l["stage"] == "cats" and not l["cats"] and not cats_from(low):
-        return [C.TXT["catlike"]]
-    hit = db.kb_find(low)
-    if hit:
-        return [hit]
-    if PRICEQ.search(low) and not l["price_sent"] and l["stage"] not in ("ask", "confirm", "docs", "done"):
-        before = {k: l[k] for k in FIELDS}
-        parse(l, t)
-        if {k: l[k] for k in FIELDS} != before:
-            l["miss"] = 0
-            return ["Коротко: " + price_text(l) + "\n\n" + advance(l)[0]]
-        return ["Коротко: " + price_text(l) + "\n\nВернёмся к шагу — " + C.ASK.get(l["stage"], "")]
-    if METAQ.search(low) and l["stage"] != "confirm":
-        return [C.META.get(l["stage"], "Уточню у менеджера.")]
-    if DUNNO.search(low):
-        return ["Ничего, подскажу. " + C.META.get(l["stage"], C.ASK.get(l["stage"], ""))]
-
-    if l["stage"] == "confirm":
-        if NOPE.search(low) or re.search(r"не верно|исправ", low):
-            l["fix"] = 1
-            parse(l, t)
-            return ["Поправила. Как верно?"]
-        if YES.search(low):
-            l["price_sent"] = 1
-            l["stage"] = "ask"
-            return [price_text(l), C.ASK["ask"]]
-
-    if l["stage"] == "ask" and (READY.search(low) or YES.search(low)) and not PRICEQ.search(low):
-        l["stage"] = "phone"
-        return ["Отлично. " + C.ASK["phone"]]
-
-    if l["stage"] == "docs" and re.search(r"фото|паспорт|прописк|мельдун|права", low):
-        l["docs"] += 1
-        if l["docs"] < 3:
-            return ["Приняла, " + str(l["docs"]) + "/3. Ещё " + str(3 - l["docs"]) + "."]
-        l["stage"] = "done"
-        return ["Все три на месте. Передаю менеджеру на проверку — она напишет по договору и оплате."]
-
     cur = l["stage"]
     before = {k: l[k] for k in FIELDS}
     parse(l, t)
@@ -400,18 +348,69 @@ async def answer(l, t):
     if found:
         logging.info("hit uid=%s %s", l["uid"], ",".join(found))
 
-    if cur == "confirm" and hit:
-        return [confirm_text(l)]
-    if cur in ("docs", "done") and hit:
-        return ["Приняла."]
-
     q = None
     if hit:
         l["miss"] = 0
-        q = advance(l)[0]
+        if cur == "confirm":
+            q = confirm_text(l)
+        elif cur not in ("docs", "done"):
+            q = advance(l)[0]
+
+    if cur == "confirm" and hit:
+        back = "\n\n" + q
+    elif cur in ONB and q:
+        back = "\n\n" + q
+    else:
+        back = ""
 
     warn = WARN21 if (l["age"] is not None and l["age"] < 21 and prof(l)) else ""
     facts = price_text(l) if l["price_sent"] else ""
+
+    if cur == "confirm":
+        if NOPE.search(low) or re.search(r"не верно|исправ", low):
+            l["fix"] = 1
+            return ["Поправила. Как верно?"]
+        if YES.search(low):
+            l["price_sent"] = 1
+            l["stage"] = "ask"
+            return [price_text(l), C.ASK["ask"]]
+
+    if cur == "ask" and (READY.search(low) or YES.search(low)) and not PRICEQ.search(low):
+        l["stage"] = "phone"
+        return ["Отлично. " + C.ASK["phone"]]
+
+    if cur == "docs" and re.search(r"фото|паспорт|прописк|мельдун|права", low):
+        l["docs"] += 1
+        if l["docs"] < 3:
+            return ["Приняла, " + str(l["docs"]) + "/3. Ещё " + str(3 - l["docs"]) + "."]
+        l["stage"] = "done"
+        return ["Все три на месте. Передаю менеджеру на проверку — она напишет по договору и оплате."]
+
+    if PRICEQ.search(low) and not l["price_sent"] and cur not in ("ask", "confirm", "docs", "done"):
+        return ["Коротко: " + price_text(l) + back]
+
+    for rx, key in [(REFUND, "refund"), (EXCHANGE, "exchange"), (ORIG, "orig"),
+                    (NOEXAM, "noexam"), (REQS, "reqs"), (REGISTRY, "registry"), (SCAM, "scam"),
+                    (OFFENCE, "offence"), (MED, "med"), (DOCSQ, "docs"),
+                    (CONTRACT, "contract"), (GUARANTEE, "guarantee"), (PAYSTAGE, "paystage")]:
+        if rx.search(low):
+            return [C.TXT[key] + back]
+
+    if FRIEND.search(low) and cur != "country":
+        return [C.TXT["friend"] + back]
+    if REFERRAL.search(low):
+        return [C.TXT["referral"] + back]
+    if TERMS.search(low) and not PRICEQ.search(low):
+        return [C.TXT["terms"] + back]
+    if CATLIKE.search(low) and cur == "cats" and not l["cats"] and not cats_from(low):
+        return [C.TXT["catlike"] + back]
+    kb = db.kb_find(low)
+    if kb:
+        return [kb + back]
+    if METAQ.search(low) and cur != "confirm":
+        return [C.META.get(cur, "Уточню у менеджера.") + back]
+    if DUNNO.search(low):
+        return ["Ничего, подскажу. " + C.META.get(cur, C.ASK.get(cur, ""))]
 
     if C.VENICE_KEY and cur not in ("docs", "done", "handoff") and ai.allow(l["uid"]):
         try:
@@ -431,26 +430,24 @@ async def answer(l, t):
                             hit = True
                             l["miss"] = 0
                             q = advance(l)[0]
+                            back = ("\n\n" + q) if (cur in ONB and q) else ""
             it = got.get("intent")
             prefer_field = bool(found) and len(low) <= 8
             if it and it in HARD_INTENT and it in C.TXT and not prefer_field:
-                tail = ("\n\n" + C.ASK[l["stage"]]) if l["stage"] in ONB else ""
-                return [C.TXT[it] + tail]
+                return [C.TXT[it] + back]
             if it == "docs" and not hit:
-                tail = ("\n\n" + C.ASK[l["stage"]]) if l["stage"] in ONB else ""
-                return [C.TXT["docs"] + tail]
+                return [C.TXT["docs"] + back]
             if hit:
                 rep = (got.get("reply") or "").strip()
                 if not rep:
-                    rep = (ACK.get(cur, "") + ("\n\n" + q if q else "")).strip()
+                    rep = (ACK.get(cur, "") + back).strip()
                 return ["\n\n".join([x for x in (warn, rep) if x])]
             rep = (got.get("reply") or "").strip()
             if rep:
                 l["miss"] = 0
                 return [rep]
     if hit:
-        parts = [x for x in (warn, ACK.get(cur, ""), q) if x]
-        return ["\n\n".join(parts)]
+        return ["\n\n".join([x for x in (warn, ACK.get(cur, ""), back.strip()) if x])]
 
     l["miss"] += 1
     logging.info("miss uid=%s n=%d", l["uid"], l["miss"])
