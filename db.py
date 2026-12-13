@@ -44,6 +44,8 @@ def migrate():
     c = conn()
     cols = {r["name"] for r in c.execute("PRAGMA table_info(leads)")}
     add = {"phone": "TEXT", "status": "TEXT DEFAULT 'bot'", "taken_by": "TEXT",
+           "target": "TEXT", "geo": "TEXT", "cats": "TEXT", "basis": "TEXT",
+           "country": "TEXT", "has": "INTEGER", "age": "INTEGER", "exp": "INTEGER",
            "ai_summary": "TEXT", "ai_tier": "TEXT", "ai_flags": "TEXT",
            "score": "INTEGER DEFAULT 0", "human_until": "INTEGER DEFAULT 0"}
     for k, v in add.items():
