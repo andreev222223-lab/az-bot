@@ -332,7 +332,6 @@ async def answer(l, t):
             l["price_sent"] = 1
             l["stage"] = "ask"
             return [price_text(l), C.ASK["ask"]]
-
    if l["stage"] == "ask" and (READY.search(low) or YES.search(low)) and not PRICEQ.search(low):
         l["stage"] = "phone"
         return ["Отлично. " + C.ASK["phone"]]
