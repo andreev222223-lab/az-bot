@@ -177,7 +177,7 @@ def files_add(uid, path, kind):
 
 
 def files_of(uid):
-    return [dict(r) for r in conn().execute("SELECT * FROM files WHERE uid=?", (uid,))]
+    return [dict(r) for r in conn().execute("SELECT * FROM files WHERE uid=? ORDER BY id", (uid,))]
 
 
 def rescore(l):
@@ -212,7 +212,7 @@ def kb_find(tow):
     low = (tow or "").lower()
     if not low:
         return None
-    for r in conn().execute("SELECT a, keys FROM kb ORDER BY id DESC"):
+    for r in conn().execute("SELECT a, keys FROM kb ORDER BY id DESC LIMIT 300"):
         for k in (r["keys"] or "").split(","):
             k = k.strip().lower()
             if k and k in low:
@@ -220,8 +220,8 @@ def kb_find(tow):
     return None
 
 
-def kb_all():
-    return [dict(r) for r in conn().execute("SELECT * FROM kb ORDER BY id DESC")]
+def kb_all(limit=200):
+    return [dict(r) for r in conn().execute("SELECT * FROM kb ORDER BY id DESC LIMIT ?", (limit,))]
 
 
 def kb_add(q, a, keys):
