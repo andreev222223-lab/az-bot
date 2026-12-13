@@ -46,7 +46,7 @@ def history(uid, limit=100, skip_last=False):
             break
     return "\n".join(out)
 
-async def turn(text, lead, found, question, facts, hist):
+async def turn(text, lead, found, question, facts, hist, empties):
     prompt = (
         "Схема: country (PL|DE|LT|RO|MD|UA|BY|KZ|RU|OTHER), basis (vng|pobyt|cit|par|rez|other), "
         "has (0|1), cats (A|B|C|D|CE|B,C), age (число), exp (число лет), geo (PL|LT|RO|DE), "
@@ -57,18 +57,21 @@ async def turn(text, lead, found, question, facts, hist):
         "Если смысл понятен — заполняй поле, conf ставь выше 0.7.\n"
         "Приоритет: если сообщение отвечает на текущий вопрос — заполняй поле, а intent ставь none. "
         "Короткие ответы вроде «РФ», «Б», «24», «да» — это поля, не темы.\n"
+        "Не пересказывай то, что уже известно, и не задавай вопрос, если он уже в блоке «Суть вопроса».\n"
         + _ctx(lead)
+        + "\nНезаполненные поля: " + (", ".join(empties) or "нет")
         + "\nИстория диалога (для связности; цифры и факты бери из блока Факты):\n"
         + (hist or "нет")
         + "\nКод уже распознал: " + (json.dumps(found, ensure_ascii=False) if found else "нет")
         + "\nСуть вопроса, которым нужно закончить: " + (question or "нет")
         + ("\nФакты, приводи дословно: " + facts if facts else "")
         + "\nСообщение клиента: " + text + "\n"
+        "next — какое из незаполненных полей спросить следующим, ровно одно имя, или null.\n"
         "reply — 1–2 фразы, женские формы, живо. Вопрос можно переформулировать своими словами, "
         "но смысл сохранить и закончить именно им. Без «предоплаты», новых цифр не выдумывать. "
         "Если вопроса нет — короткая реакция без вопроса.\n"
         "{\"country\":null,\"basis\":null,\"has\":null,\"cats\":null,\"age\":null,\"exp\":null,"
-        "\"geo\":null,\"phone\":null,\"intent\":\"none\",\"conf\":0,\"reply\":\"\"}"
+        "\"geo\":null,\"phone\":null,\"next\":null,\"intent\":\"none\",\"conf\":0,\"reply\":\"\"}"
     )
     try:
         raw = await _post(prompt, 0.4)
