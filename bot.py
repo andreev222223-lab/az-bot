@@ -84,6 +84,9 @@ GREET = re.compile(r"^\s*(привет|здравствуй|здорово|до�
 THANKS = re.compile(r"спасибо|благодар|спс|дякую", re.I)
 HANDOFF = re.compile(r"живой человек|живого человека|позовите|соедините|переключите|"
                      r"(хочу|дайте|нужен|нужна) (с )?менеджер|свяжите (меня )?с менеджер|перезвоните", re.I)
+QSTART = re.compile(r"^\s*(да|ок|ага|хорошо)?[,.\s]*(а|и|ну|скажите|подскажите)?[,\s]*"
+                    r"(как|сколько|когда|где|что|почему|зачем|можно|какой|какая|какие|каким|"
+                    r"нужно ли|надо ли|есть ли|будет ли)\b", re.I)
 RESTART = re.compile(r"начать заново|начн[её]м заново|с начала|другой клиент|спочатку", re.I)
 
 FIELDS = ("country", "basis", "has", "cats", "age", "exp", "target", "geo", "phone")
@@ -423,6 +426,27 @@ def stage_hit(l, t):
     return False
 
 
+async def reply_to_question(l, question, topic, low, hist):
+    """Ответ на вопрос клиента: цена → свои тексты → база знаний через LLM."""
+    if topic == "price":
+        if l["geo"]:
+            l["price_sent"] = 1
+            return price_text(l)
+        return "Цена зависит от страны оформления — назову точно, как только определимся."
+    if topic and topic in C.TXT:
+        return C.TXT[topic]
+    kb = "\n".join("В: " + (r.get("q") or "") + "\nО: " + (r.get("a") or "")
+                   for r in db.kb_all())
+    facts = (kb + "\n" if kb else "") + "\n".join(str(x) for x in C.TXT.values())
+    if l["price_sent"]:
+        facts = price_text(l) + "\n" + facts
+    ans = await ai.answer(question, l, facts, hist)
+    if not numbers_ok(ans, facts):
+        logging.warning("answer: invented numbers: %s", ans)
+        ans = "Уточню у менеджера и вернусь с точным ответом."
+    return ans or db.kb_find(low) or ""
+
+
 async def answer(l, t):
     low = t.lower().strip()
     uid = l["uid"]
@@ -500,7 +524,7 @@ async def answer(l, t):
         question, topic = "", None
     ack = ACK.get(cur, "") if step_done else ""
     # модель не всегда помечает вопрос — знак «?» надёжнее
-    if not question and "?" in t and not (step_done and len(t.split()) <= 2):
+    if not question and ("?" in t or QSTART.search(low)) and not (step_done and len(t.split()) <= 2):
         question = t.strip()
     hit = bool(found) or (data is None and stage_hit(l, t))
 
@@ -526,12 +550,18 @@ async def answer(l, t):
                 return [confirm_text(l)]
             l["fix"] = 1
             return ["Что поправить?"]
-        if YES.search(low) and re.search(r"\?|вопрос|\bно\b|уточн", low):
+        concrete = bool(question) and (QSTART.search(low) or not re.search(r"вопрос|\bно\b|уточн", low))
+        if YES.search(low) and not concrete and re.search(r"\?|вопрос|\bно\b|уточн", low):
             return ["Конечно, спрашивайте — отвечу. А когда всё будет понятно, напишите «да»."]
         if YES.search(low):
             l["price_sent"] = 1
             l["stage"] = "docs"
-            return [price_text(l), C.TXT["docs"]]
+            out = [price_text(l), C.TXT["docs"]]
+            if concrete:
+                ans = await reply_to_question(l, question, topic, low, hist)
+                if ans and ans.strip() != out[0].strip():
+                    out = [ans] + out
+            return out
 
     if cur == "commit" and (YES.search(low) or READY.search(low)) and not PAUSE.search(low):
         if l["phone"]:
@@ -565,26 +595,7 @@ async def answer(l, t):
         return [C.TXT["pause"]]
 
     if question:
-        ans = ""
-        if topic == "price":
-            if l["geo"]:
-                l["price_sent"] = 1
-                ans = price_text(l)
-            else:
-                ans = "Цена зависит от страны оформления — назову точно, как только определимся."
-        elif topic and topic in C.TXT:
-            ans = C.TXT[topic]
-        else:
-            kb = "\n".join("В: " + (r.get("q") or "") + "\nО: " + (r.get("a") or "")
-                           for r in db.kb_all())
-            facts = (kb + "\n" if kb else "") + "\n".join(str(x) for x in C.TXT.values())
-            if l["price_sent"]:
-                facts = price_text(l) + "\n" + facts
-            ans = await ai.answer(question, l, facts, hist)
-            if not numbers_ok(ans, facts):
-                logging.warning("answer: invented numbers: %s", ans)
-                ans = "Уточню у менеджера и вернусь с точным ответом."
-            ans = ans or db.kb_find(low) or ""
+        ans = await reply_to_question(l, question, topic, low, hist)
         if ans:
             parts = [x for x in (pre, ack, ans) if x]
             if back:
