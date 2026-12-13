@@ -6,6 +6,8 @@ import time
 
 import httpx
 
+import os
+
 import config as C
 import db
 
@@ -35,7 +37,20 @@ ENUMS = ("\n"
          "Город → его страна: Варшава, Краков → PL; Вильнюс, Каунас → LT; Бухарест → RO; "
          "Берлин, Мюнхен → DE")
 
-RETRY_CODES = (429, 500, 502, 503, 504)
+RETRY_CODES = (429, 500, 502, 503, 504, 529)
+
+# Провайдер: если задан ANTHROPIC_KEY — Claude, иначе Venice.
+ANTHROPIC_KEY = getattr(C, "ANTHROPIC_KEY", "") or os.getenv("ANTHROPIC_KEY", "")
+CLAUDE_MODEL = getattr(C, "CLAUDE_MODEL", "") or os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+
+
+def provider():
+    return "claude" if ANTHROPIC_KEY else ("venice" if C.VENICE_KEY else "")
+
+
+def enabled():
+    return bool(provider())
 
 BREAK_LIMIT = 3
 BREAK_SEC = 600
@@ -71,7 +86,28 @@ def _bool(v):
     return str(v).strip().lower() in ("1", "true", "yes", "да", "так")
 
 
-def history(uid, skip_last=False, limit=20, per=240, cap=10000):
+def _json(raw):
+    s = (raw or "").strip()
+    if s.startswith("```"):
+        s = s.strip("`")
+        if s[:4].lower() == "json":
+            s = s[4:]
+    i = s.find("{")
+    while i != -1:
+        j = s.rfind("}")
+        while j > i:
+            try:
+                d = json.loads(s[i:j + 1])
+                if isinstance(d, dict):
+                    return d
+            except Exception:
+                pass
+            j = s.rfind("}", i, j)
+        i = s.find("{", i + 1)
+    return None
+
+
+def history(uid, skip_last=False, limit=12, per=200, cap=6000):
     try:
         rows = db.transcript(uid)
     except Exception:
@@ -96,7 +132,7 @@ def history(uid, skip_last=False, limit=20, per=240, cap=10000):
 
 
 def allow(uid):
-    if not C.VENICE_KEY or not healthy():
+    if not enabled() or not healthy():
         return False
     day = time.strftime("%Y%m%d")
     glob = int(db.get_meta("ai:g:" + day) or 0)
@@ -111,7 +147,49 @@ def allow(uid):
     return True
 
 
+def _alternate(msgs):
+    """Claude требует: начало с user, роли чередуются. Склеиваем подряд идущие."""
+    out = []
+    for m in msgs:
+        if not out and m["role"] != "user":
+            continue
+        if out and out[-1]["role"] == m["role"]:
+            out[-1]["content"] += "\n" + m["content"]
+        else:
+            out.append(dict(m))
+    return out
+
+
+async def _post_claude(prompt, temperature, hist, system, max_tokens):
+    msgs = _alternate(list(hist or []) + [{"role": "user", "content": prompt}])
+    body = {"model": CLAUDE_MODEL, "max_tokens": max_tokens, "temperature": temperature,
+            "system": system or SYS_EXTRACT, "messages": msgs}
+    headers = {"x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01",
+               "content-type": "application/json"}
+    for attempt in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=15) as cl:
+                r = await cl.post(ANTHROPIC_URL, headers=headers, json=body)
+            if r.status_code in RETRY_CODES and attempt == 0:
+                await asyncio.sleep(0.7)
+                continue
+            if r.status_code >= 400:
+                raise RuntimeError("Claude HTTP %s: %s" % (r.status_code, r.text[:300]))
+            out = "".join(b.get("text", "") for b in r.json().get("content", [])
+                          if b.get("type") == "text")
+            _ok()
+            return out
+        except Exception:
+            if attempt == 0:
+                await asyncio.sleep(0.7)
+                continue
+            _bad()
+            raise
+
+
 async def _post(prompt, temperature, hist=None, system=None, max_tokens=400):
+    if ANTHROPIC_KEY:
+        return await _post_claude(prompt, temperature, hist, system, max_tokens)
     msgs = [{"role": "system", "content": system or SYS_EXTRACT}]
     if hist:
         msgs.extend(hist)
@@ -128,7 +206,8 @@ async def _post(prompt, temperature, hist=None, system=None, max_tokens=400):
             if r.status_code in RETRY_CODES and attempt == 0:
                 await asyncio.sleep(0.7)
                 continue
-            r.raise_for_status()
+            if r.status_code >= 400:
+                raise RuntimeError("Venice HTTP %s: %s" % (r.status_code, r.text[:300]))
             out = r.json()["choices"][0]["message"]["content"]
             _ok()
             return out
@@ -141,6 +220,27 @@ async def _post(prompt, temperature, hist=None, system=None, max_tokens=400):
             raise
     if last:
         raise last
+
+
+async def diagnose(uid):
+    """Для команды /ai: что с LLM прямо сейчас."""
+    day = time.strftime("%Y%m%d")
+    lines = ["Провайдер: " + (provider() or "НЕТ КЛЮЧА (ни ANTHROPIC_KEY, ни VENICE_KEY)"),
+             "Модель: " + (CLAUDE_MODEL if ANTHROPIC_KEY else C.AI_MODEL),
+             "Предохранитель: " + ("ок" if healthy() else "ВЫКЛЮЧЕН ещё %s сек" % state()["left"]),
+             "Сегодня запросов: всего %s / %s, ваших %s / %s" % (
+                 db.get_meta("ai:g:" + day) or 0, C.AI_GLOBAL_DAILY,
+                 db.get_meta("ai:%s:%s" % (uid, day)) or 0, C.AI_DAILY)]
+    if not enabled():
+        return "\n".join(lines)
+    t0 = time.time()
+    try:
+        raw = await _post('Клиента спросили «Водительские права у вас уже есть?», он ответил «Да». '
+                          'Верни только JSON: {"fields":{"has":1}}', 0.0, None, SYS_EXTRACT, 60)
+        lines.append("Тест: ОК за %.1f c, ответ: %s" % (time.time() - t0, (raw or "")[:200]))
+    except Exception as e:
+        lines.append("Тест: ОШИБКА — %s" % str(e)[:400])
+    return "\n".join(lines)
 
 
 def _ctx(lead):
@@ -173,7 +273,8 @@ async def extract(text, lead, stage, allowed, hist=None):
     )
     try:
         raw = await _post(prompt, 0.0, hist, SYS_EXTRACT, 350)
-        d = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
+        logging.info("extract stage=%s text=%r raw=%s", stage, text[:80], (raw or "")[:400])
+        d = _json(raw)
     except Exception as e:
         logging.warning("extract: %s", e)
         return None
