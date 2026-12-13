@@ -681,9 +681,13 @@ async def on_text(m: Message):
         db.log(uid, "u", m.text)
         try:
             texts = await answer(l, m.text)
-        except Exception:
+        except Exception as e:
             logging.exception("answer failed uid=%s", uid)
-            texts = ["Секунду, уточню и вернусь."]
+            if uid == C.OWNER_ID:
+                import traceback
+                texts = ["ERR " + traceback.format_exc()[-700:]]
+            else:
+                texts = ["Секунду, уточню и вернусь."]
         db.save(l)
         if texts == ["__handoff__"]:
             await do_handoff(m, l)
