@@ -203,6 +203,20 @@ def next_stage(l):
     l["stage"] = "confirm"
     return [confirm_text(l)]
 
+def stage_hit(l, t):
+    s = l["stage"]
+    if s == "country":
+        return any(re.search(rx, t, re.I) for _, rx in COUNTRY)
+    if s == "basis":
+        return any(re.search(rx, t, re.I) for rx, _ in BASIS)
+    if s == "has":
+        return bool(NO_LIC.search(t) or YES_LIC.search(t) or LIC.search(t))
+    if s == "cats":
+        return bool(cats_from(t))
+    if s == "geo":
+        return any(rx.search(t) for _, rx in GEOP)
+    return False
+
 def answer(l, t):
     low = t.lower().strip()
     if l.get("status") == "human":
@@ -268,7 +282,7 @@ def answer(l, t):
 
     before = {k: l[k] for k in FIELDS}
     parse(l, t)
-    if {k: l[k] for k in FIELDS} != before or l["stage"] in ("price", "docs", "done"):
+    if {k: l[k] for k in FIELDS} != before or stage_hit(l, t) or l["stage"] in ("price", "docs", "done"):
         l["miss"] = 0
         if l["stage"] == "confirm":
             return [confirm_text(l)]
@@ -382,6 +396,16 @@ async def on_sim(m: Message):
     db.get(m.from_user.id)
     db.reset(m.from_user.id, sim=1)
     await m.answer("Режим теста. " + C.ASK["country"])
+
+@dp.message(Command("reset"))
+async def on_reset(m: Message):
+    if m.from_user.id != C.OWNER_ID:
+        return
+    db.get(m.from_user.id)
+    db.reset(m.from_user.id, sim=0)
+    RATE.pop(m.from_user.id, None)
+    FLOOD_SAID.pop(m.from_user.id, None)
+    await m.answer("Сброшено. " + C.ASK["country"])
 
 @dp.message(Command("id"))
 async def on_id(m: Message):
