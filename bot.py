@@ -178,6 +178,8 @@ def parse(l, t):
         m = re.search(r"(^|[^\d])(1[6-9]|[2-6]\d|7[0-5])(?![\d])", t)
         if m:
             l["age"] = int(m.group(2))
+          if prof(l) and (l["exp"] is None or ov) and re.search(r"стаж\w*\s+нет|нет стаж|без стаж|не вожу|не водил", t, re.I):
+        l["exp"] = 0
     if prof(l) and (l["exp"] is None or ov):
         m = re.search(r"(\d{1,2})\s*(год|года|лет)", t, re.I)
         if m:
@@ -224,10 +226,17 @@ def advance(l):
     cur = l["stage"]
     if cur not in ORDER:
         cur = "country"
+    skip_target = cur == "target" and l.get("country") not in ("DE", "BE", "NL") and not l.get("target")
+    empty = cur in FIELDS and (l[cur] is None or l[cur] == "")
+    need = cur in ("age", "exp") and not prof(l)
+    if empty and not need and not skip_target:
+        return [C.ASK[cur]]
     for s in ORDER[ORDER.index(cur) + 1:]:
         if s in ("age", "exp") and not prof(l):
             continue
         if s in FIELDS and l[s] not in (None, ""):
+            continue
+        if s == "target" and l.get("country") not in ("DE", "BE", "NL") and not l.get("target"):
             continue
         l["stage"] = s
         if s == "confirm":
@@ -294,7 +303,7 @@ async def answer(l, t):
             tail = ("\n\n" + C.ASK[l["stage"]]) if l["stage"] in ONB else ""
             return [C.TXT[key] + tail]
 
-    if FRIEND.search(low) and l["stage"] not in ("country", "ask"):
+    if FRIEND.search(low) and l["stage"] != "country":
         return [C.TXT["friend"]]
     if REFERRAL.search(low):
         return [C.TXT["referral"]]
@@ -322,7 +331,7 @@ async def answer(l, t):
             l["stage"] = "ask"
             return [price_text(l), C.ASK["ask"]]
 
-    if l["stage"] == "ask" and READY.search(low) and not PRICEQ.search(low):
+   if l["stage"] == "ask" and (READY.search(low) or YES.search(low)) and not PRICEQ.search(low):
         l["stage"] = "phone"
         return ["Отлично. " + C.ASK["phone"]]
 
@@ -374,8 +383,9 @@ async def answer(l, t):
             if it and it in HARD_INTENT and it in C.TXT:
                 tail = ("\n\n" + C.ASK[l["stage"]]) if l["stage"] in ONB else ""
                 return [C.TXT[it] + tail]
-            if it == "docs" and not hit:
-                return [C.TXT["docs"]]
+           if it == "docs" and not hit:
+                tail = ("\n\n" + C.ASK[l["stage"]]) if l["stage"] in ONB else ""
+                return [C.TXT["docs"] + tail]
             if hit:
                 rep = (got.get("reply") or "").strip()
                 if not rep:
