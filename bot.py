@@ -21,6 +21,8 @@ def norm(t):
 COUNTRY = [
     ("PL", r"польш|польск|варшав|краков|познан|вроцлав|гдан|люблин|(^|[\s,.])pl(?![a-z])"),
     ("DE", r"германи|берлин|мюнхен|гамбург|франкфурт|кёльн|кельн|штутгарт|дюссельдорф|(^|[\s,.])de(?![a-z])"),
+    ("BE", r"бельги|брюссел|антверпен|(^|[\s,.])be(?![a-z])"),
+    ("NL", r"нидерланд|голланди|амстердам|роттердам|гаага|(^|[\s,.])nl(?![a-z])"),
     ("LT", r"литв|вильнюс|каунас|кладйпед|(^|[\s,.])lt(?![a-z])"),
     ("RO", r"румын|бухарест|клуж|тимшоар|(^|[\s,.])ro(?![a-z])"),
     ("MD", r"молдов|кишинёв|кишинев|приднестров|тираспол"),
@@ -57,14 +59,14 @@ GEOP = [("LT", re.compile(r"литв|вильнюс|каунас|regitra|рег�
         ("DE", re.compile(r"германи|берлин", re.I))]
 NEGW = re.compile(r"не |нет |нема|кроме |без ", re.I)
 
-PAUSE = re.compile(r"передума|позже|потом|не сейчас|не готов|подождём|подождем|отлож", re.I)
+PAUSE = re.compile(r"подума|передума|позже|потом|не сейчас|не готов|подождём|подождем|отлож", re.I)
 INFO = re.compile(r"больше узнать|что входит|подробнее|как это работает|расскаж|что за", re.I)
 REFUND = re.compile(r"возврат|вернёте|вернете|деньги обратно|вернуть", re.I)
 FRIEND = re.compile(r"друг|жена|муж|вдвоём|вдвоем|вместе|брат|сестр|сын|дочь|знаком|два человека|нас двое", re.I)
 REFERRAL = re.compile(r"реферал|партнёрк|партнерк|приведу|бонус за", re.I)
 EXCHANGE = re.compile(r"заберут|изымут|обмен|код 70|останутся ли|заберёте|заберете", re.I)
 ORIG = re.compile(r"оригинал|настоящ|подлинн|не подделк|фальшив", re.I)
-NOEXAM = re.compile(r"без экзамен|не сдавать|экзамены обязательн|присутств|приезжать|лететь", re.I)
+NOEXAM = re.compile(r"без экзамен|не сдавать|экзамены обязательн", re.I)
 REQS = re.compile(r"реквизит|куда платить|счёт|счет|iban|карту пришлите", re.I)
 REGISTRY = re.compile(r"проверьте|проверить можно|regitra|регитр|проб[её]рк|база", re.I)
 SCAM = re.compile(r"кинет|обман|лохотрон|развод|мошенн|доверять|не верю", re.I)
@@ -90,6 +92,7 @@ QSTART = re.compile(r"^\s*(да|ок|ага|хорошо)?[,.\s]*(а|и|ну|с�
 LATER = re.compile(r"позже|попозже|потом|завтра|не сейчас|вечером|на днях|как будет|когда будет|"
                    r"чуть позже|сейчас нет|нет под рукой|не дома", re.I)
 SAFE_REPLY = re.compile(r"\d|€|евро|eur|гарант|бесплатн|скидк", re.I)
+TAKEME = re.compile(r"без разниц|где скаж|решай|не важно|неважно|люб(ая|ую|ое)|сами реш|на ваше усмотр", re.I)
 RESTART = re.compile(r"начать заново|начн[её]м заново|с начала|другой клиент|спочатку", re.I)
 
 FIELDS = ("country", "basis", "has", "lic", "cats", "age", "exp", "target", "geo", "phone")
@@ -342,7 +345,8 @@ def confirm_text(l):
         v = l[k]
         if v is not None and v != "":
             out.append("· " + name + " — " + lbl(k, v))
-    out += ["", "Всё верно?"]
+    call = (getattr(C, "TXT", {}) or {}).get("call")
+    out += ["", call, "", "Всё верно?"] if call else ["", "Всё верно?"]
     return "\n".join(out)
 
 
@@ -356,9 +360,12 @@ def price_text(l):
         if prof(l):
             s += " Профессиональная категория считается отдельно, от 6500 € по Германии."
         return s
-    s = ("По оформлению (" + name + "): " + p +
-         " €. Это полная сумма под ключ — школа, экзамен, оформление, доставка. "
-         "Больше ничего не доплачиваете.")
+    s = "По оформлению (" + name + "): " + p + " €."
+    if "–" in p or "-" in p:
+        s += " Вилка зависит от школы и города, точную назовёт менеджер."
+    else:
+        s += " Это полная сумма под ключ — школа, экзамен, оформление, доставка."
+    s += " Больше ничего не доплачиваете."
     if prof(l):
         s += " Профессиональная категория считается отдельно, от 6500 € по Германии."
     return s
@@ -599,27 +606,39 @@ async def answer(l, t):
             return ["Конечно, спрашивайте — отвечу. А когда всё будет понятно, напишите «да»."]
         if YES.search(low):
             l["price_sent"] = 1
-            l["stage"] = "docs"
-            price, docs = price_text(l), C.TXT["docs"]
-            parts = ["Отлично, всё записала 👍", price]
-            if concrete and topic not in ("docs", "docsq", "price"):
+            l["stage"] = "ask" if "ask" in ORDER else "commit"
+            price = price_text(l)
+            value = (C.TXT.get("value") or "").strip()
+            parts = ["Отлично, всё записала 👍"] + ([value] if value else []) + [price]
+            if concrete and topic not in ("price",):
                 ans = await reply_to_question(l, question, topic, low, hist)
-                # не дублируем: если ответ пересказывает цену или список документов — пропускаем
-                if ans and not overlaps(ans, price + " " + docs):
+                # не дублируем: если ответ пересказывает уже сказанное — пропускаем
+                if ans and not overlaps(ans, " ".join(parts)):
                     parts.append(ans)
-            if not l.get("phone"):
-                # номер не дали в начале — просим сейчас, документы после номера
-                l["stage"] = "phone"
-                parts.append(C.ASK.get("phone") or "Оставьте номер кнопкой ниже — менеджер свяжется.")
-                return ["\n\n".join(parts)]
-            parts.append(docs)
+            parts.append(C.ASK.get(l["stage"]) or "Что-то ещё уточнить — или оформляем?")
             return ["\n\n".join(parts)]
+
+    # «Что-то ещё уточнить — или оформляем?» / «Тогда оформляем?»
+    if cur in ("ask", "commit") and not question:
+        if PAUSE.search(low) and "pause" in C.TXT:
+            l["miss"] = 0
+            return [C.TXT["pause"]]
+        if (YES.search(low) or READY.search(low)) and not PAUSE.search(low):
+            l["stage"] = "commit"
+            cur = "commit"
+        elif cur == "ask":
+            return advance(l) or [C.ASK.get("commit", "Тогда оформляем?")]
 
     if cur == "commit" and (YES.search(low) or READY.search(low)) and not PAUSE.search(low):
         if l["phone"]:
             return advance(l) or ["Спасибо, всё записала."]
         l["stage"] = "phone"
         return [C.ASK["phone"]]
+
+    if cur == "geo" and not l.get("geo") and TAKEME.search(low) and not question:
+        l["geo"] = "PL"
+        l["miss"] = 0
+        return ["\n\n".join(["Тогда предложу Польшу — дешевле и быстрее всего."] + advance(l))]
 
     if cur == "docs" and not question:
         left = 3 - (l["docs"] or 0)
@@ -639,13 +658,7 @@ async def answer(l, t):
         except Exception:
             last = ""
         return ["👍" if last.strip() in (soft, "👍") else soft]
-if cur == "geo" and not l["geo"] and re.search(
-            r"без разниц|где скаж|решай|не важно|неважно|люб(ая|ую|ое)|как лучше|сами реш|на ваше", low):
-        l["geo"] = "PL"
-        l["miss"] = 0
-        return (["Тогда предложу Польшу — дешевле и быстрее всего. Вам присутствовать не нужно: "
-                 "экзамен по доверенности сдаёт наш человек."] + advance(l))
-  
+
     nxt = []
     if hit:
         l["miss"] = 0
@@ -671,14 +684,13 @@ if cur == "geo" and not l["geo"] and re.search(
         ans = await reply_to_question(l, question, topic, low, hist)
         if not ans:
             logging.warning("no answer for question: %r", question)
-            ans = "Уточню у коллеги и вернусь с точным ответом."
-       if ans:
+            ans = "Хороший вопрос — уточню у менеджера и вернусь с ответом."
+        if ans:
             parts = [x for x in (pre, ack, ans) if x]
-            short = C.META.get(cur, "")
-            if short:
-                parts.append(short)
-            elif back:
+            if back:
                 parts.append(back.strip())
+            l["miss"] = 0
+            return ["\n\n".join(parts)]
 
     if hit:
         parts = [x for x in (pre, ack) if x]
