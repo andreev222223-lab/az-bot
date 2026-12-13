@@ -72,3 +72,21 @@ def save(l):
     keys = [k for k in l if k != "uid"]
     _write("UPDATE leads SET " + ",".join(k + "=?" for k in keys) + " WHERE uid=?",
            [l[k] for k in keys] + [l["uid"]])
+
+# --- служебное: проверка целостности и метаданные ---
+
+def integrity():
+    try:
+        r = conn().execute("PRAGMA integrity_check").fetchone()
+        return (r[0] if r else "") or "unknown"
+    except Exception as e:
+        return "%s: %s" % (type(e).__name__, e)
+
+
+def set_meta(k, v):
+    _write("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, str(v)))
+
+
+def get_meta(k):
+    r = conn().execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+    return r["v"] if r else None
