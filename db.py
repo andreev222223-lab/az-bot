@@ -82,6 +82,23 @@ def integrity():
     except Exception as e:
         return "%s: %s" % (type(e).__name__, e)
 
+def _write(sql, args=()):
+    last = None
+    for i in range(3):
+        try:
+            c = conn()
+            c.execute("PRAGMA busy_timeout=15000")
+            c.execute(sql, args)
+            c.commit()
+            return
+        except sqlite3.OperationalError as e:
+            last = e
+            if "locked" not in str(e).lower() or i == 2:
+                raise
+            time.sleep(0.5 * (i + 1))
+    if last:
+        raise last
+
 
 def set_meta(k, v):
     _write("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, str(v)))
