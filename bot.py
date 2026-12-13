@@ -418,6 +418,16 @@ async def answer(l, t):
     if not low:
         return [C.ASK.get(cur, "")]
 
+    if cur == "hello":
+        l["stage"] = cur = "country"
+        if re.search(r"пропуст|без номера|не хочу|не дам|не буду|позже|потом", low):
+            return ["Хорошо, без проблем.\n\n" + C.ASK["country"]]
+        m_ph = re.search(r"(\+?\d[\d\s\-()]{8,})", t)
+        if m_ph and 9 <= len(re.sub(r"\D", "", m_ph.group(1))) <= 15:
+            l["phone"] = re.sub(r"[^\d+]", "", m_ph.group(1))
+            return ["Спасибо, записала номер.\n\nТеперь пара вопросов. " + C.ASK["country"]]
+        # клиент сразу пишет по делу («я из Германии», «сколько стоит?») — идём дальше как обычно
+
     if RESTART.search(low) and len(low.split()) <= 4:
         db.reset(uid)
         l.update(db.get(uid))
@@ -471,6 +481,9 @@ async def answer(l, t):
     if step_done and "?" not in t:
         question, topic = "", None
     ack = ACK.get(cur, "") if step_done else ""
+    # модель не всегда помечает вопрос — знак «?» надёжнее
+    if not question and "?" in t and not (step_done and len(t.split()) <= 2):
+        question = t.strip()
     hit = bool(found) or (data is None and stage_hit(l, t))
 
     pre = ""
@@ -495,6 +508,8 @@ async def answer(l, t):
                 return [confirm_text(l)]
             l["fix"] = 1
             return ["Что поправить?"]
+        if YES.search(low) and re.search(r"\?|вопрос|\bно\b|уточн", low):
+            return ["Конечно, спрашивайте — отвечу. А когда всё будет понятно, напишите «да»."]
         if YES.search(low):
             l["price_sent"] = 1
             l["stage"] = "docs"
@@ -522,6 +537,10 @@ async def answer(l, t):
             nxt = [q0]
 
     back = ("\n\n" + "\n\n".join(nxt)) if nxt else ""
+    if not back and cur == "confirm":
+        back = "\n\nЕсли по данным всё верно — напишите «да»."
+    if not back and cur == "docs":
+        back = "\n\nЖду фото документов: осталось " + str(max(0, 3 - (l["docs"] or 0))) + "."
 
     if topic == "pause" and not question and "pause" in C.TXT:
         l["miss"] = 0
@@ -591,6 +610,27 @@ phone_kb = ReplyKeyboardMarkup(
     keyboard=[[KeyboardButton(text="Отправить номер", request_contact=True)]],
     resize_keyboard=True, one_time_keyboard=True)
 
+hello_kb = ReplyKeyboardMarkup(
+    keyboard=[[KeyboardButton(text="📱 Поделиться номером", request_contact=True)]],
+    resize_keyboard=True, one_time_keyboard=True)
+
+HELLO_TEXT = ("Здравствуйте! Меня зовут Юлия, Европейский центр 👋\n\n"
+              "Помогу подобрать, как вам получить права в ЕС — это займёт 2–3 минуты.\n\n"
+              "Чтобы менеджер не потерял вашу заявку, если переписка прервётся, "
+              "оставьте номер — это одна кнопка ниже 👇 Звонить без вашего согласия не будем.")
+
+
+async def start_hello(m, uid, sim=None):
+    """Новый диалог: сброс анкеты и первый шаг — номер (по желанию)."""
+    if sim is None:
+        db.reset(uid)
+    else:
+        db.reset(uid, sim=sim)
+    l = db.get(uid)
+    l["stage"] = "hello"
+    db.save(l)
+    await say(m, HELLO_TEXT, hello_kb)
+
 
 async def say(m, text, markup=None):
     await m.answer(text, reply_markup=markup)
@@ -656,12 +696,14 @@ async def on_start(m: Message):
         await say(m, "Здравствуйте! Мы уже в диалоге — менеджер ответит вам здесь же.")
         return
     if filled == 0:
-        db.reset(m.from_user.id)
-        await say(m, "Здравствуйте! Меня зовут Юлия, Европейский центр. " + C.ASK["country"])
+        await start_hello(m, m.from_user.id)
         return
     if l["stage"] in ("done", "handoff"):
         await say(m, "Здравствуйте! Заявка уже принята в работу, менеджер свяжется. "
                      "Если нужно что-то добавить — напишите здесь.")
+        return
+    if l["stage"] == "hello":
+        await say(m, HELLO_TEXT, hello_kb)
         return
     await say(m, "Здравствуйте! Продолжим с того места, где остановились.")
     await say(m, C.ASK.get(l["stage"], C.ASK["country"]))
@@ -672,8 +714,8 @@ async def on_sim(m: Message):
     if m.from_user.id != C.OWNER_ID:
         return
     db.get(m.from_user.id)
-    db.reset(m.from_user.id, sim=1)
-    await say(m, "Режим теста. " + C.ASK["country"])
+    await say(m, "Режим теста.")
+    await start_hello(m, m.from_user.id, sim=1)
 
 
 @dp.message(Command("reset"))
@@ -684,7 +726,8 @@ async def on_reset(m: Message):
     db.reset(m.from_user.id, sim=0)
     RATE.pop(m.from_user.id, None)
     FLOOD_SAID.pop(m.from_user.id, None)
-    await say(m, "Сброшено. " + C.ASK["country"])
+    await say(m, "Сброшено.")
+    await start_hello(m, m.from_user.id, sim=0)
 
 
 @dp.message(Command("id"))
@@ -763,7 +806,19 @@ async def on_contact(m: Message):
                 pass
             await say(m, "Записала номер, передала менеджеру.", ReplyKeyboardRemove())
             return
+        if l["stage"] == "hello":
+            l["phone"] = re.sub(r"[^\d+]", "", m.contact.phone_number)
+            l["stage"] = "country"
+            db.save(l)
+            db.rescore(l)
+            await say(m, "Спасибо, записала номер 🙌\n\nТеперь пара вопросов. " + C.ASK["country"],
+                      ReplyKeyboardRemove())
+            return
         if l["stage"] != "phone":
+            if not l.get("phone"):
+                l["phone"] = re.sub(r"[^\d+]", "", m.contact.phone_number)
+                db.save(l)
+                db.rescore(l)
             await say(m, "Номер записала.", ReplyKeyboardRemove())
             return
         l["phone"] = re.sub(r"[^\d+]", "", m.contact.phone_number)
@@ -863,6 +918,7 @@ async def on_text(m: Message):
                 pass
             await say(m, "Передала ваше сообщение менеджеру — она ответит здесь.")
             return
+        was_hello = l["stage"] == "hello"
         try:
             texts = await answer(l, m.text)
         except Exception:
@@ -877,7 +933,8 @@ async def on_text(m: Message):
         if texts == ["__handoff__"]:
             await do_handoff(m, l)
             return
-        await send_all(m, texts, phone_kb if l["stage"] == "phone" else None)
+        kb = phone_kb if l["stage"] == "phone" else (ReplyKeyboardRemove() if was_hello else None)
+        await send_all(m, texts, kb)
 
 
 @dp.message(F.chat.type == "private")
