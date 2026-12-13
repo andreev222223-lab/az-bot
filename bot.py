@@ -119,7 +119,23 @@ def mark(uid, mid):
         for k in [k for k, v in box.items() if now - v > SEEN_TTL]:
             box.pop(k, None)
     box[mid] = now
-  
+
+def dedupe_reply(uid, texts):
+    if not texts:
+        return texts
+    try:
+        rows = db.transcript(uid)
+    except Exception:
+        return texts
+    last = ""
+    for r in reversed(rows):
+        if (r.get("who") or "") in ("b", "bot"):
+            last = (r.get("txt") or "").strip()
+            break
+    if last and texts[-1].strip() == last:
+        return texts[:-1] + ["Не расслышала — " + texts[-1].strip()]
+    return texts
+
 WARN21 = "Учтите: на C и D берут с 21. Можно сначала B, потом профессиональную — так быстрее."
 HARD_INTENT = {"price", "scam", "refund", "registry", "exchange", "noexam", "reqs",
                "guarantee", "paystage", "terms", "friend", "referral", "pause"}
@@ -341,80 +357,56 @@ def stage_hit(l, t):
 
 async def answer(l, t):
     low = t.lower().strip()
-    logging.info("in uid=%s stage=%s text=%r", l["uid"], l["stage"], t[:120])
-    if l.get("status") == "human":
-        return []
-    if (l.get("human_until") or 0) > time.time():
-        return []
+    uid = l["uid"]
+    cur = l["stage"]
+
+    if not low:
+        return [C.ASK.get(cur, "")]
+
+    if GREET.search(low) and cur == "country":
+        return [C.TXT["greet"] + "\n\n" + C.ASK["country"]]
+
+    if THANKS.search(low):
+        return ["Пожалуйста." + (("\n\n" + C.ASK[cur]) if cur in C.ASK else "")]
 
     if RESTART.search(low):
-        db.reset(l["uid"])
-        db._write("UPDATE leads SET status='bot', human_until=0 WHERE uid=?", (l["uid"],))
-        l.update(stage="country", country=None, basis=None, has=None, cats=None, age=None,
-                 exp=None, target=None, geo=None, phone=None, price_sent=0, docs=0, miss=0, fix=0)
-        return ["Начнём заново. В какой стране вы живёте?"]
-    if GREET.search(low) and len(low) < 25:
-        return ["Здравствуйте! Слушаю. " + C.ASK.get(l["stage"], C.ASK["country"])]
-    if THANKS.search(low) and len(low) < 30:
-        return ["Пожалуйста. Если готовы — идём дальше: " + C.ASK.get(l["stage"], "")]
-    if CALLQ.search(low):
-        return ["Всё можно здесь, звонок не обязателен. " + C.ASK.get(l["stage"], "")]
-    if PAUSE.search(low) and not PRICEQ.search(low):
-        return [C.TXT["pause"]]
-    if HANDOFF.search(low):
-        if l["stage"] == "handoff":
-            return ["Менеджер уже подключится."]
+        db.reset(uid)
+        l.update(db.get(uid))
+        return [C.ASK["country"]]
+
+    if HANDOFF.search(low) and cur not in ("done", "handoff"):
         l["stage"] = "handoff"
         return ["__handoff__"]
 
-    cur = l["stage"]
     before = {k: l[k] for k in FIELDS}
     parse(l, t)
     found = {k: l[k] for k in FIELDS if l[k] != before[k]}
     hit = bool(found) or stage_hit(l, t)
-    if found:
-        logging.info("hit uid=%s %s", l["uid"], ",".join(found))
 
     q = None
-    if cur == "confirm" and hit:
-        q = confirm_text(l)
-    elif cur in FIELDS:
-        if hit or l.get(cur) not in (None, ""):
-            l["miss"] = 0
-            q = advance(l)[0]
-        else:
-            q = C.ASK[cur]
-
-    if cur == "confirm" and hit:
-        back = "\n\n" + q
-    elif cur in ONB and q:
-        back = "\n\n" + q
+    if hit:
+        l["miss"] = 0
+        q = advance(l)
     else:
-        back = ""
+        q = C.ASK.get(cur)
 
-    warn = WARN21 if (l["age"] is not None and l["age"] < 21 and prof(l)) else ""
-    facts = price_text(l) if l["price_sent"] else ""
+    back = ("\n\n" + q) if q else ""
+    warn = ""
+    if l["age"] is not None and l["age"] < 21 and prof(l):
+        warn = WARN21
+    facts = ""
+    if l["price_sent"]:
+        facts = price_text(l)
 
     if cur == "confirm":
         if NOPE.search(low) or re.search(r"не верно|исправ", low):
             l["fix"] = 1
+            parse(l, t)
             return ["Поправила. Как верно?"]
         if YES.search(low):
             l["price_sent"] = 1
-            l["stage"] = "ask"
-            return [C.TXT["value"], price_text(l), C.ASK["ask"]]
-
-    if cur == "ask" and (READY.search(low) or YES.search(low)) and not PRICEQ.search(low):
-        l["stage"] = "commit"
-        return [C.ASK["commit"]]
-
-    if cur == "commit":
-        if NOPE.search(low):
-            l["stage"] = "ask"
-            return ["Поняла. Что ещё смущает?"]
-        if YES.search(low) or READY.search(low):
-            l["stage"] = "phone"
-            return ["Отлично. " + C.ASK["phone"]]
+            l["stage"] = "docs"
+            return [price_text(l), C.TXT["docs"]]
 
     if cur == "docs" and re.search(r"фото|паспорт|прописк|мельдун|права", low):
         l["docs"] += 1
@@ -423,90 +415,68 @@ async def answer(l, t):
         l["stage"] = "done"
         return ["Все три на месте. Передаю менеджеру на проверку — она напишет по договору и оплате."]
 
-    if INFO.search(low) and cur not in ("confirm", "docs", "done"):
-        return [C.TXT["value"] + back]
+    if cur == "price" and re.fullmatch(r"\s*\d{3,5}\s*", low):
+        return ["Да, " + low.strip() + " — это полная сумма, больше ничего." + back]
 
-    if PRICEQ.search(low) and not l["price_sent"] and cur not in ("ask", "commit", "confirm", "docs", "done"):
-        return ["Входит школа, экзамен через доверенное лицо, оформление и доставка. " + price_text(l) + back]
+    skip_topics = bool(found) and len(low) <= 25
+    tl = "" if skip_topics else low
 
-    for rx, key in [(REFUND, "refund"), (EXCHANGE, "exchange"), (ORIG, "orig"),
-                    (NOEXAM, "noexam"), (REQS, "reqs"), (REGISTRY, "registry"), (SCAM, "scam"),
-                    (OFFENCE, "offence"), (MED, "med"), (DOCSQ, "docs"),
-                    (CONTRACT, "contract"), (GUARANTEE, "guarantee"), (PAYSTAGE, "paystage")]:
-        if rx.search(low):
-            return [C.TXT[key] + back]
+    if tl:
+        if INFO.search(tl) and cur not in ("confirm", "docs", "done"):
+            return [C.TXT["value"] + back]
+        if PRICEQ.search(tl) and not l["price_sent"] and cur not in ("ask", "commit", "confirm", "docs", "done"):
+            l["price_sent"] = 1
+            return [price_text(l) + back]
+        for k, rx in HARD_INTENT:
+            if rx.search(tl):
+                return [C.TXT[k] + back]
+        if FRIEND.search(tl) and cur != "country":
+            return [C.TXT["friend"] + back]
+        if REFERRAL.search(tl):
+            return [C.TXT["referral"] + back]
+        if TERMS.search(tl) and not PRICEQ.search(tl):
+            return [C.TXT["terms"] + back]
+        if CATLIKE.search(tl) and cur == "cats" and not l["cats"] and not cats_from(tl):
+            return [C.TXT["cats"] + back]
+        kb = db.kb_find(tl)
+        if kb:
+            return [kb + back]
+        if METAQ.search(tl) or DUNNO.search(tl):
+            return [C.META.get(cur, "Уточню у менеджера.") + back]
 
-    if FRIEND.search(low) and cur != "country":
-        return [C.TXT["friend"] + back]
-    if REFERRAL.search(low):
-        return [C.TXT["referral"] + back]
-    if TERMS.search(low) and not PRICEQ.search(low):
-        return [C.TXT["terms"] + back]
-    if CATLIKE.search(low) and cur == "cats" and not l["cats"] and not cats_from(low):
-        return [C.TXT["catlike"] + back]
-    kb = db.kb_find(low)
-    if kb:
-        return [kb + back]
-    if METAQ.search(low) and cur != "confirm":
-        return [C.META.get(cur, "Уточню у менеджера.") + back]
-    if DUNNO.search(low):
-        return ["Ничего, подскажу. " + C.META.get(cur, C.ASK.get(cur, ""))]
+    if hit:
+        parts = [x for x in (warn, C.ACK.get(cur, "")) if x]
+        if q:
+            parts.append(q)
+        return ["\n\n".join(parts)] if parts else [C.ASK.get(cur, "")]
 
-    if C.VENICE_KEY and cur not in ("docs", "done", "handoff") and ai.allow(l["uid"]):
+    if (C.VENICE_KEY and cur not in ("confirm", "docs", "price", "done", "handoff")
+            and ai.healthy() and ai.allow(uid)):
+        hist = ai.history(uid, skip_last=True)
+        empties = [f for f in FIELDS if not l[f]]
         try:
-            await bot.send_chat_action(l["uid"], "typing")
+            await bot.send_chat_action(uid, "typing")
         except Exception:
             pass
-        hist = ai.history(l["uid"], skip_last=True)
-        empties = [f for f in FIELDS if l.get(f) in (None, "")]
-        got = await ai.turn(t, l, found, q or C.ASK.get(cur, C.ASK["ask"]), facts, hist, empties)
-        logging.info("ai uid=%s conf=%s", l["uid"], (got or {}).get("conf"))
+        got = await ai.turn(t, l, {}, q, facts, hist, empties)
         if got:
-            if got.get("conf", 0) >= 0.55:
-                allow = ALLOWED.get(cur, set(FIELDS))
-                for f, v in clean(got).items():
-                    if f in allow and (l[f] is None or l[f] == ""):
-                        l[f] = v
-                        if not hit:
-                            hit = True
-                            l["miss"] = 0
-                            q = advance(l)[0]
-                            back = ("\n\n" + q) if (cur in ONB and q) else ""
+            for f in FIELDS:
+                v = got.get(f)
+                if v not in (None, "") and not l[f] and f in ALLOWED.get(cur, ()):
+                    l[f] = v
             nxt = got.get("next")
-            if isinstance(nxt, str) and nxt in FIELDS and l.get(nxt) in (None, "") and nxt != cur:
-                l["stage"] = nxt
-                q = C.ASK[nxt]
-                back = "\n\n" + q
-            elif hit:
-                q = advance(l)[0]
-                back = ("\n\n" + q) if q else ""
-            it = got.get("intent")
-            prefer_field = bool(found) and len(low) <= 8
-            if it and it in HARD_INTENT and it in C.TXT and not prefer_field:
-                return [C.TXT[it] + back]
-            if it == "docs" and not hit:
-                return [C.TXT["docs"] + back]
-            if hit:
-                rep = (got.get("reply") or "").strip()
-                if not rep:
-                    rep = (ACK.get(cur, "") + back).strip()
-                return ["\n\n".join([x for x in (warn, rep) if x])]
+            if nxt in FIELDS and not l[nxt] and nxt in ALLOWED.get(cur, ()):
+                q = C.ASK.get(nxt) or q
             rep = (got.get("reply") or "").strip()
             if rep:
                 l["miss"] = 0
-                return [rep]
-    if hit:
-        return ["\n\n".join([x for x in (warn, ACK.get(cur, ""), back.strip()) if x])]
+                return [rep + (("\n\n" + q) if q else "")]
 
     l["miss"] += 1
-    logging.info("miss uid=%s n=%d", l["uid"], l["miss"])
-    if cur == "handoff":
-        return ["Менеджер уже подключится. Если вопрос срочный — напишите «менеджер» ещё раз."]
     if l["miss"] >= 3:
         l["stage"] = "handoff"
         return ["__handoff__"]
-    tail = C.META.get(cur)
-    return ["Не уловила. " + ("Мне нужно: " + tail if tail else C.ASK.get(cur, "Уточните, пожалуйста."))]
+    return [C.META.get(cur, "") + back]
 
 def card(l):
     rows = [("ID", l["uid"]), ("Имя", l.get("name")), ("Юзер", l.get("uname")),
