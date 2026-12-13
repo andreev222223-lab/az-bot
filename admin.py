@@ -341,6 +341,7 @@ a{color:#1375ab;text-decoration:none}a:hover{text-decoration:underline}
 .btn:hover{text-decoration:none;border-color:#b5bbc0}
 .btn.blue{background:#4c8bf5;border-color:#4c8bf5;color:#fff}.btn.blue:hover{background:#3b7be6}
 .btn.sm{height:32px;padding:0 11px;font-size:11.5px}.btn .i{width:16px;height:16px}
+.btn[disabled]{opacity:.45;cursor:default}
 /* выпадающий фильтр как в amo */
 .fbox{display:none;position:absolute;top:63px;left:0;width:min(940px,calc(100vw - 110px));background:#fff;
   border:1px solid #d4d8db;box-shadow:0 8px 24px rgba(30,40,50,.16);color:#313942;cursor:default;z-index:40}
@@ -479,14 +480,44 @@ tr.kbr:target td{background:#fffbe5}
 body:has(.bulk.on) .page{padding-bottom:80px}.bulk span{margin-right:auto}.bulk .btn:not(.red){background:transparent;color:#fff;border-color:#4d6a86}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#313942;color:#fff;padding:9px 16px;border-radius:3px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.on{opacity:1}
+/* база знаний: вкладки, история, только-чтение */
+.tabs2{display:flex;gap:2px;margin:0 0 12px}
+.tabs2 a{display:inline-flex;align-items:center;gap:6px;padding:9px 16px;border:1px solid #dbdedf;border-bottom:0;
+  border-radius:3px 3px 0 0;background:#fafbfb;color:#6b7177;font-size:13.5px}
+.tabs2 a.on{background:#fff;color:#313942;font-weight:700}
+.tabs2 a:hover{text-decoration:none;color:#1375ab}
+.kbtabs{display:flex;gap:2px;border-bottom:1px solid #e1e4e6;margin-bottom:16px}
+.kbtabs button{border:0;background:none;padding:9px 14px;font:700 13px "PT Sans",Arial;color:#92989b;cursor:pointer;
+  border-bottom:2px solid transparent;text-transform:uppercase;letter-spacing:.03em}
+.kbtabs button.on{color:#313942;border-bottom-color:#4c8bf5}
+.ro{display:grid;grid-template-columns:110px 1fr;gap:4px 10px;font-size:13px;margin-bottom:14px;
+  background:#f7f8f9;border:1px solid #e9ebec;border-radius:3px;padding:10px 12px}
+.ro span{color:#92989b}.ro b{font-weight:400}
+.hist{border:1px solid #e9ebec;border-radius:3px;max-height:340px;overflow:auto}
+.hist .v{padding:10px 12px;border-bottom:1px solid #eef0f1;font-size:13px}
+.hist .v:last-child{border-bottom:0}
+.hist .vh{display:flex;align-items:center;gap:8px;margin-bottom:5px}
+.hist .vh time{color:#92989b;font-size:12px}
+.hist .vt2{font-size:11px;text-transform:uppercase;letter-spacing:.04em;font-weight:700;color:#6b7177;
+  background:#eef1f3;border-radius:2px;padding:1px 6px}
+.hist .vd{white-space:pre-wrap;word-break:break-word;color:#4d565e;font-size:12.5px;margin:0 0 6px}
+.hist .del{color:#b84747;text-decoration:line-through}
+.hist .dbtn{margin:0}
 """
 
 KB_DIALOGS = """
 <dialog id="dEdit" class="dlg"><form method="post" id="fEdit">
+<div class="kbtabs"><button type="button" class="on" data-tab="ed">Правка</button>
+<button type="button" data-tab="hi">История</button></div>
+<div data-pane="ed">
 <h3>Изменить запись <span class="muted" id="eid"></span></h3>
+<div class="ro"><span>тип</span><b id="ekind">—</b><span>ключ</span><b id="ekey">—</b>
+<span>дословно</span><b id="everb">—</b></div>
 <label class="l">Вопрос клиента</label><input class="inp" name="q" required>
 <label class="l">Ответ</label><textarea class="inp" name="a" style="height:200px" required></textarea>
 <label class="l">Ключи через запятую</label><input class="inp" name="keys">
+</div>
+<div data-pane="hi" class="hide"><div class="hist" id="ehist"><div class="v muted">загружаю…</div></div></div>
 <div class="dbtn"><button type="button" class="btn" data-close>Отмена</button><button class="btn blue">Сохранить</button></div>
 </form></dialog>
 <dialog id="dRep" class="dlg"><form method="post" action="/kb/replace" id="fRep">
@@ -504,26 +535,34 @@ KB_DIALOGS = """
 KB_JS = """<script>
 (()=>{const rows=[...document.querySelectorAll('tr.kbr')],all=document.getElementById('kball'),
 bar=document.getElementById('bulk'),n=document.getElementById('bulkn');let last=null;
-const boxes=()=>rows.map(r=>r.querySelector('input'));
-const vis=()=>rows.filter(r=>!r.classList.contains('hide')).map(r=>r.querySelector('input'));
+const boxes=()=>rows.map(r=>r.querySelector('input')).filter(b=>!b.disabled);
+const vis=()=>rows.filter(r=>!r.classList.contains('hide')).map(r=>r.querySelector('input')).filter(b=>!b.disabled);
 function upd(){const c=boxes().filter(b=>b.checked).length;n.textContent=c;bar.classList.toggle('on',c>0);
   rows.forEach(r=>r.classList.toggle('sel',r.querySelector('input').checked));
   const v=vis();all.checked=v.length>0&&v.every(b=>b.checked);all.indeterminate=!all.checked&&v.some(b=>b.checked);}
-rows.forEach((r,i)=>{const b=r.querySelector('input');
+rows.forEach((r,i)=>{const b=r.querySelector('input');if(b.disabled)return;
   r.addEventListener('click',e=>{if(e.target.closest('a,button'))return;
     if(e.target!==b)b.checked=!b.checked;
     if(e.shiftKey&&last!==null){const [a,z]=[Math.min(last,i),Math.max(last,i)];
-      for(let k=a;k<=z;k++){if(!rows[k].classList.contains('hide'))rows[k].querySelector('input').checked=b.checked}}
+      for(let k=a;k<=z;k++){const x=rows[k].querySelector('input');
+        if(!rows[k].classList.contains('hide')&&!x.disabled)x.checked=b.checked}}
     last=i;upd();});});
 all&&all.addEventListener('change',()=>{vis().forEach(b=>b.checked=all.checked);upd();});
-document.getElementById('bulkoff').onclick=()=>{boxes().forEach(b=>b.checked=false);upd();};
-document.getElementById('bulkdel').onclick=()=>{const c=boxes().filter(b=>b.checked).length;
-  if(c&&confirm('Удалить выбранные записи ('+c+')? Отменить будет нельзя.'))document.getElementById('kbf').submit();};
+const off=document.getElementById('bulkoff');off&&(off.onclick=()=>{boxes().forEach(b=>b.checked=false);upd();});
 const q=document.getElementById('q');q&&q.addEventListener('input',()=>setTimeout(upd,0));upd();
-const dE=document.getElementById('dEdit'),fE=document.getElementById('fEdit');
-rows.forEach(r=>r.querySelector('[data-edit]').addEventListener('click',()=>{const d=r.dataset;
+const dE=document.getElementById('dEdit'),fE=document.getElementById('fEdit'),hist=document.getElementById('ehist');
+const KINDS={answer:'ответ',flow:'шаг воронки',note:'факт для модели'};
+function tab(which){document.querySelectorAll('.kbtabs button').forEach(b=>b.classList.toggle('on',b.dataset.tab===which));
+  document.querySelectorAll('[data-pane]').forEach(p=>p.classList.toggle('hide',p.dataset.pane!==which));}
+document.querySelectorAll('.kbtabs button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
+async function loadHist(id){hist.innerHTML='<div class="v muted">загружаю…</div>';
+  try{const r=await fetch('/kb/hist/'+id);hist.innerHTML=await r.text();}catch(e){hist.innerHTML='<div class="v muted">не загрузилось</div>';}}
+rows.forEach(r=>{const b=r.querySelector('[data-edit]');if(!b)return;b.addEventListener('click',()=>{const d=r.dataset;
   fE.action='/kb/edit/'+d.id;document.getElementById('eid').textContent='#'+d.id;
-  fE.q.value=d.q;fE.a.value=d.a;fE.keys.value=d.k;dE.showModal();fE.a.focus();}));
+  document.getElementById('ekind').textContent=KINDS[d.kind]||d.kind||'—';
+  document.getElementById('ekey').textContent=d.key||'—';
+  document.getElementById('everb').textContent=d.verb?'да':'нет';
+  fE.q.value=d.q;fE.a.value=d.a;fE.keys.value=d.k;tab('ed');loadHist(d.id);dE.showModal();fE.a.focus();});});
 const dR=document.getElementById('dRep'),fR=document.getElementById('fRep'),rids=document.getElementById('rids');
 const target=()=>{const s=rows.filter(r=>r.querySelector('input').checked);return s.length?s:null;};
 function cnt(){const f=fR.find.value,w=[...fR.querySelectorAll('[name=where]:checked')].map(x=>x.value);
@@ -543,12 +582,12 @@ document.querySelectorAll('dialog').forEach(d=>d.addEventListener('click',e=>{if
 
 JS = """<script>
 const ff=document.getElementById('ff'),fb=document.getElementById('fbox'),q=document.getElementById('q');
-if(q){
-  if(fb){q.addEventListener('focus',()=>fb.classList.add('open'));
-    document.addEventListener('mousedown',e=>{if(!ff.contains(e.target))fb.classList.remove('open')});
-    const per=ff.querySelector('[name=period]'),dt=ff.querySelector('.dates');
-    const sync=()=>{dt.style.display=per.value==='custom'?'flex':'none'};per.addEventListener('change',sync);sync();}
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'){fb&&fb.classList.remove('open');q.blur()}});
+if(q&&fb){
+  q.addEventListener('focus',()=>fb.classList.add('open'));
+  document.addEventListener('mousedown',e=>{if(!ff.contains(e.target))fb.classList.remove('open')});
+  const per=ff.querySelector('[name=period]'),dt=ff.querySelector('.dates');
+  const sync=()=>{dt.style.display=per.value==='custom'?'flex':'none'};per.addEventListener('change',sync);sync();
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'){fb.classList.remove('open');q.blur()}});
   q.addEventListener('input',()=>{const v=q.value.trim().toLowerCase();
     document.querySelectorAll('[data-s]').forEach(e=>e.classList.toggle('hide',!!v&&!e.dataset.s.includes(v)));});
 }
@@ -667,48 +706,156 @@ def _summary(f, leads, path):
 
 # ---------------------------------------------------------------- база знаний
 
+KINDS = {"answer": "ответ", "flow": "шаг воронки", "note": "факт для модели"}
+ACTIONS = {"edit": "правка", "replace": "замена", "archive": "в архив", "restore": "из архива",
+           "revert": "откат версии", "delete": "удаление навсегда"}
+
+
+def _kb_get(i):
+    for r in db.kb_all(100000, None):
+        if str(r.get("id")) == str(i):
+            return r
+    return None
+
+
+def _flow_ids(ids):
+    """flow-записи бот читает как шаги воронки — их нельзя ни в архив, ни в утиль."""
+    return [r["id"] for r in db.kb_by_ids(ids) if (r.get("kind") or "") == "flow"]
+
+
+def _flow_deny(flow):
+    resp = page("нельзя",
+                '<div class="page"><div class="box"><h3>Записи-шаги воронки</h3>'
+                '<p class="hint">%s нельзя ни в архив, ни в удаление — бот читает их как шаги. '
+                'Снимите с них выбор и повторите.</p>'
+                '<a class="btn" href="/kb">Назад в базу знаний</a></div></div>'
+                % ", ".join("#%s" % _esc(x) for x in flow), "kb", "База знаний")
+    resp.status_code = 403
+    return resp
+
+
+def _same_site(request):
+    # защита от подделки запроса с чужого сайта: браузер сам ставит этот заголовок
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "запрос с чужого сайта")
+
+
+async def _ids_from(request):
+    f = await request.form()
+    out = [x for x in f.getlist("ids") if str(x).strip().isdigit()]
+    if not out:
+        raise HTTPException(400, "не выбрано ни одной записи")
+    return out
+
+
+FLASH = {"archived": "Убрано в архив: %d", "restored": "Возвращено из архива: %d",
+         "purged": "Удалено навсегда: %d", "reverted": "Версия восстановлена"}
+
+
 @app.get("/kb", response_class=HTMLResponse)
 def kb_list(request: Request, _=Depends(auth)):
-    rows = [_d(r) for r in db.kb_all(300)]
-    done = request.query_params.get("replaced")
+    tab = "arch" if request.query_params.get("tab") == "arch" else "all"
+    rows = [_d(r) for r in db.kb_all(300, 1 if tab == "arch" else 0)]
     flash = ""
-    if done is not None and done.isdigit():
-        n = int(done)
-        flash = (f'<div class="flash">Заменено в {_n(n, "записи", "записях", "записях")}</div>' if n
-                 else '<div class="flash no">Совпадений не найдено — ничего не изменилось</div>')
-    trs = "".join(
-        f'<tr class="kbr" id="kb{_esc(r["id"])}" data-id="{_esc(r["id"])}" data-q="{_esc(r["q"])}" data-a="{_esc(r["a"])}" '
-        f'data-k="{_esc(r["keys"])}" data-s="{_esc((str(r["q"]) + " " + str(r["a"]) + " " + str(r["keys"])).lower())}">'
-        f'<td class="cb"><input type="checkbox" name="ids" value="{_esc(r["id"])}" form="kbf"></td>'
-        f'<td class="muted">{_esc(r["id"])}</td><td>{_esc(r["q"])}</td>'
-        f'<td style="white-space:pre-wrap">{_esc(r["a"])}</td>'
-        f'<td>{"".join(f"<span class=tag>{_esc(k.strip())}</span> " for k in str(r["keys"] or "").split(",") if k.strip())}</td>'
-        f'<td style="white-space:nowrap"><button type="button" class="btn sm" data-edit>изменить</button> '
-        f'<a class="btn sm" href="/kb/del/{r["id"]}" '
-        f'onclick="return confirm(\'Удалить запись {r["id"]}?\')">удалить</a></td></tr>' for r in rows)
-    body = (f'<div class="page">{flash}<div class="box" id="add"><h3 style="margin-bottom:12px">Новая запись</h3>'
+    code = request.query_params.get("done")
+    if code in FLASH:
+        n = request.query_params.get("n")
+        txt = FLASH[code]
+        flash = f'<div class="flash">{(txt % int(n)) if "%d" in txt and n and n.isdigit() else txt}</div>'
+    if request.query_params.get("replaced") is not None:
+        n = request.query_params.get("replaced")
+        if n and n.isdigit():
+            flash = (f'<div class="flash">Заменено в {_n(int(n), "записи", "записях", "записях")}</div>' if int(n)
+                     else '<div class="flash no">Совпадений не найдено — ничего не изменилось</div>')
+    trs = []
+    for r in rows:
+        flow = (r.get("kind") or "") == "flow"
+        cb = (f'<input type="checkbox" name="ids" value="{_esc(r["id"])}" form="kbf" disabled title="шаг воронки">'
+              if flow else f'<input type="checkbox" name="ids" value="{_esc(r["id"])}" form="kbf">')
+        tags = f'<span class="tag">{_esc(KINDS.get(r.get("kind") or "", r.get("kind") or ""))}</span>'
+        if r.get("key"):
+            tags += f'<span class="tag">{_esc(r["key"])}</span>'
+        if r.get("verbatim"):
+            tags += '<span class="tag">дословно</span>'
+        if tab == "arch":
+            acts = (f'<button type="submit" class="btn sm" form="kb1" formaction="/kb/restore" '
+                    f'name="ids" value="{_esc(r["id"])}">восстановить</button> '
+                    f'<button type="submit" class="btn sm red" form="kb1" formaction="/kb/purge" '
+                    f'name="ids" value="{_esc(r["id"])}" onclick="return confirm(\'Удалить навсегда? '
+                    f'Восстановить будет невозможно.\')">удалить навсегда</button>')
+        elif flow:
+            acts = '<span class="muted" style="font-size:12px">шаг воронки</span>'
+        else:
+            acts = (f'<button type="submit" class="btn sm" form="kb1" formaction="/kb/archive" '
+                    f'name="ids" value="{_esc(r["id"])}">в архив</button>')
+        trs.append(
+            f'<tr class="kbr" id="kb{_esc(r["id"])}" data-id="{_esc(r["id"])}" data-q="{_esc(r["q"])}" '
+            f'data-a="{_esc(r["a"])}" data-k="{_esc(r["keys"])}" data-kind="{_esc(r.get("kind") or "")}" '
+            f'data-key="{_esc(r.get("key") or "")}" data-verb="{1 if r.get("verbatim") else 0}" '
+            f'data-s="{_esc((str(r["q"]) + " " + str(r["a"]) + " " + str(r["keys"])).lower())}">'
+            f'<td class="cb">{cb}</td><td class="muted">{_esc(r["id"])}</td>'
+            f'<td>{tags}</td><td>{_esc(r["q"])}</td>'
+            f'<td style="white-space:pre-wrap">{_esc(r["a"])}</td>'
+            f'<td>{"".join(f"<span class=tag>{_esc(k.strip())}</span> " for k in str(r["keys"] or "").split(",") if k.strip())}</td>'
+            f'<td style="white-space:nowrap"><button type="button" class="btn sm" data-edit>изменить</button> '
+            f'{acts}</td></tr>')
+    tabs = (f'<div class="tabs2"><a href="/kb" class="{"on" if tab == "all" else ""}">Все записи</a>'
+            f'<a href="/kb?tab=arch" class="{"on" if tab == "arch" else ""}">Архив '
+            f'({db.kb_count(1)})</a></div>')
+    if tab == "arch":
+        bulk = ('<button type="submit" class="btn sm" form="kbf" formaction="/kb/restore">Восстановить</button>'
+                '<button type="submit" class="btn sm red" form="kbf" formaction="/kb/purge" '
+                'id="bulkdel" onclick="return confirm(\'Удалить навсегда выбранные записи: \'+'
+                'document.getElementById(\'bulkn\').textContent+\'? Восстановить будет невозможно.\')">'
+                'Удалить навсегда</button>')
+    else:
+        bulk = ('<button type="submit" class="btn sm" form="kbf" formaction="/kb/archive">В архив</button>'
+                '<button type="button" class="btn sm" data-replace>Найти и заменить</button>')
+    body = (f'<div class="page">{flash}{tabs}'
+            '<div class="box" id="add"><h3 style="margin-bottom:12px">Новая запись</h3>'
             '<form method="post" action="/kb/add">'
             '<input class="inp" name="q" placeholder="Вопрос клиента">'
             '<textarea class="inp" name="a" placeholder="Ответ"></textarea>'
             '<input class="inp" name="keys" placeholder="Ключи через запятую">'
             '<button class="btn blue">Сохранить</button></form></div>'
-            '<form id="kbf" method="post" action="/kb/del"></form>'
+            '<form id="kbf" method="post" action="/kb/archive"></form>'
+            '<form id="kb1" method="post" action="/kb/archive"></form>'
             '<div class="box" style="padding:0"><table class="tbl"><thead><tr>'
             '<th class="cb"><input type="checkbox" id="kball" title="выбрать все видимые"></th>'
-            '<th>id</th><th>вопрос</th><th>ответ</th><th>ключи</th><th></th></tr></thead>'
-            f'<tbody>{trs or "<tr><td colspan=6 class=muted>пусто — нажми «Заполнить из kb_seed»</td></tr>"}</tbody></table></div></div>'
+            '<th>id</th><th>метки</th><th>вопрос</th><th>ответ</th><th>ключи</th><th></th></tr></thead>'
+            f'<tbody>{("".join(trs) or "<tr><td colspan=7 class=muted>пусто</td></tr>")}</tbody></table></div></div>'
             '<div class="bulk" id="bulk"><span>Выбрано: <b id="bulkn">0</b></span>'
             '<button type="button" class="btn sm" id="bulkoff">Снять выбор</button>'
-            '<button type="button" class="btn sm" data-replace>Найти и заменить</button>'
-            '<button type="button" class="btn sm red" id="bulkdel">Удалить выбранные</button></div>'
-            + KB_DIALOGS + KB_JS)
+            f'{bulk}</div>' + KB_DIALOGS + KB_JS)
     actions = ('<a class="btn" href="/kb/seed">Заполнить из kb_seed</a>'
-               '<button type="button" class="btn" data-replace>Найти и заменить</button>'
                '<a class="btn blue" href="#add">+ Новая запись</a>')
     search = (f'<label class="srch">{_icon("search")}'
               '<input id="q" placeholder="Поиск по базе" autocomplete="off"></label>')
-    return page("база знаний", body, "kb", "База знаний", _n(len(rows), "запись", "записи", "записей"),
+    head = "Архив базы знаний" if tab == "arch" else "База знаний"
+    return page("база знаний", body, "kb", head, _n(len(rows), "запись", "записи", "записей"),
                 actions, search=search)
+
+
+@app.get("/kb/hist/{i}", response_class=HTMLResponse)
+def kb_hist(i: int, _=Depends(auth)):
+    if not _kb_get(i):
+        raise HTTPException(404, "нет такой записи")
+    vs = db.kb_versions(i)
+    if not vs:
+        return HTMLResponse('<div class="v muted">Версий пока нет — запись не менялась.</div>')
+    out = []
+    for v in vs:
+        body = _esc(v.get("a") or "")
+        if v.get("action") == "delete":
+            body = f'<span class="del">{body}</span>'
+        out.append(
+            f'<div class="v"><div class="vh"><time>{_esc(_ts(v.get("ts")))}</time>'
+            f'<span class="vt2">{_esc(ACTIONS.get(v.get("action") or "", v.get("action") or ""))}</span>'
+            f'<button type="submit" class="btn sm" form="fEdit" formaction="/kb/revert/{i}" name="vid" '
+            f'value="{_esc(v["id"])}" onclick="return confirm(\'Вернуть эту версию? Текущий текст уйдёт в историю.\')">'
+            f'вернуть</button></div>'
+            f'<p class="vd">{body}</p></div>')
+    return HTMLResponse("".join(out))
 
 
 @app.post("/kb/add")
@@ -722,45 +869,6 @@ async def kb_add(request: Request, _=Depends(auth)):
     return RedirectResponse("/kb", status_code=303)
 
 
-def _kb_table():
-    """Имя таблицы базы знаний (колонки id, q, a, keys) — чтобы править запись, не меняя её id."""
-    c = db.conn()
-    for (name,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
-        cols = {r[1] for r in c.execute('PRAGMA table_info("%s")' % name.replace('"', '""'))}
-        if {"id", "q", "a", "keys"} <= cols:
-            return name
-    return None
-
-
-def _kb_get(i):
-    for r in db.kb_all(100000):
-        r = _d(r)
-        if str(r.get("id")) == str(i):
-            return r
-    return None
-
-
-def _kb_update(i, q, a, k):
-    fn = getattr(db, "kb_update", None)
-    if fn:
-        fn(i, q, a, k)
-        return
-    t = _kb_table()
-    if t:
-        c = db.conn()
-        c.execute('UPDATE "%s" SET q=?, a=?, keys=? WHERE id=?' % t.replace('"', '""'), (q, a, k, i))
-        c.commit()
-    else:  # запасной путь: новая запись вместо старой (id поменяется)
-        db.kb_add(q, a, k)
-        db.kb_del(i)
-
-
-def _same_site(request):
-    # защита от подделки запроса с чужого сайта: браузер сам ставит этот заголовок
-    if request.headers.get("sec-fetch-site") == "cross-site":
-        raise HTTPException(403, "запрос с чужого сайта")
-
-
 @app.post("/kb/edit/{i}")
 async def kb_edit(i: int, request: Request, _=Depends(auth)):
     _same_site(request)
@@ -769,8 +877,24 @@ async def kb_edit(i: int, request: Request, _=Depends(auth)):
     a = (f.get("a") or "").strip()
     k = (f.get("keys") or "").strip()
     if q and a and _kb_get(i):
-        _kb_update(i, q, a, k)
+        db.kb_update(i, q, a, k)
     return RedirectResponse("/kb#kb%d" % i, status_code=303)
+
+
+@app.post("/kb/revert/{i}")
+async def kb_revert(i: int, request: Request, _=Depends(auth)):
+    _same_site(request)
+    f = await request.form()
+    vid = (f.get("vid") or "").strip()
+    v = db.kb_version(int(vid)) if vid.isdigit() else None
+    if not v or v["kb_id"] != i:
+        raise HTTPException(404, "нет такой версии")
+    row = _kb_get(i)
+    if not row or not db.kb_revert(int(vid)):
+        raise HTTPException(404, "запись уже удалена")
+    back = ("/kb?tab=arch&done=reverted#kb%d" % i if row.get("archived")
+            else "/kb?done=reverted#kb%d" % i)
+    return RedirectResponse(back, status_code=303)
 
 
 @app.post("/kb/replace")
@@ -779,43 +903,57 @@ async def kb_replace(request: Request, _=Depends(auth)):
     f = await request.form()
     find = f.get("find") or ""
     repl = f.get("repl") or ""
-    where = set(f.getlist("where")) & {"q", "a", "keys"}
-    ids = {str(x) for x in f.getlist("ids")}
-    changed = 0
-    if find and where:
-        for r in [_d(x) for x in db.kb_all(100000)]:
-            if ids and str(r.get("id")) not in ids:
-                continue
-            new = {k: str(r.get(k) or "") for k in ("q", "a", "keys")}
-            for k in where:
-                new[k] = new[k].replace(find, repl)
-            if any(new[k] != str(r.get(k) or "") for k in where) and new["q"].strip() and new["a"].strip():
-                _kb_update(r["id"], new["q"], new["a"], new["keys"])
-                changed += 1
+    where = list(set(f.getlist("where")) & {"q", "a", "keys"})
+    ids = [x for x in f.getlist("ids") if str(x).strip().isdigit()]
+    changed = db.kb_replace_text(find, repl, where, ids or None) if find and where else 0
     return RedirectResponse("/kb?replaced=%d" % changed, status_code=303)
 
 
-@app.post("/kb/del")
-async def kb_del_many(request: Request, _=Depends(auth)):
+@app.post("/kb/archive")
+async def kb_archive(request: Request, _=Depends(auth)):
     _same_site(request)
-    f = await request.form()
-    for x in f.getlist("ids"):
-        try:
-            db.kb_del(int(x))
-        except ValueError:
-            continue
-    return RedirectResponse("/kb", status_code=303)
+    ids = await _ids_from(request)
+    flow = _flow_ids(ids)
+    if flow:
+        return _flow_deny(flow)
+    return RedirectResponse("/kb?done=archived&n=%d" % db.kb_archive(ids), status_code=303)
+
+
+@app.post("/kb/restore")
+async def kb_restore(request: Request, _=Depends(auth)):
+    _same_site(request)
+    ids = await _ids_from(request)
+    return RedirectResponse("/kb?tab=arch&done=restored&n=%d" % db.kb_restore(ids), status_code=303)
+
+
+@app.post("/kb/purge")
+async def kb_purge(request: Request, _=Depends(auth)):
+    _same_site(request)
+    ids = await _ids_from(request)
+    flow = _flow_ids(ids)
+    if flow:
+        return _flow_deny(flow)
+    rows = db.kb_by_ids(ids)
+    if any(not (r.get("archived") or 0) for r in rows):
+        raise HTTPException(403, "удалить навсегда можно только из архива")
+    return RedirectResponse("/kb?tab=arch&done=purged&n=%d" % db.kb_delete_hard(ids), status_code=303)
 
 
 @app.get("/kb/del/{i}")
 def kb_del(i: int, _=Depends(auth)):
-    db.kb_del(i)
-    return RedirectResponse("/kb", status_code=303)
+    """Совместимость: старая ссылка «удалить» теперь отправляет в архив."""
+    r = _kb_get(i)
+    if not r:
+        raise HTTPException(404, "нет такой записи")
+    if (r.get("kind") or "") == "flow":
+        return _flow_deny([i])
+    db.kb_archive([i])
+    return RedirectResponse("/kb?done=archived&n=1", status_code=303)
 
 
 @app.get("/kb/seed")
 def kb_seed(_=Depends(auth)):
-    if db.kb_count() == 0:
+    if db.kb_count(None) == 0:
         for x in KB:
             db.kb_add(x["q"], x["a"], x["keys"])
     return RedirectResponse("/kb", status_code=303)
@@ -1123,7 +1261,7 @@ def lead(uid: int, _=Depends(auth)):
     lines = []
     for m in msgs:
         user = (m.get("who") or "") in ("u", "user")
-        lines.append(f'<div class="msg {"" if user else "bot"}"><div class="b"><span class="m">'
+        lines.append(f'<div class="msg {"bot" if not user else ""}"><div class="b"><span class="m">'
                      f'{"клиент" if user else "бот"} · {_esc(_ts(m.get("ts")))}</span>{_esc(m.get("txt"))}</div></div>')
     rev = REVIEWS.get(uid)
     rev_html = (f'<div class="note"><div class="m">Разбор AI · {_esc(_ts(rev[0]))}</div><pre>{_esc(rev[1])}</pre></div>'
@@ -1271,4 +1409,9 @@ async def _notify_loop():
 
 @app.on_event("startup")
 async def _start_notifier():
+    try:
+        db.init()
+        db.migrate()
+    except Exception as ex:          # гонка с ботом не должна ронять uvicorn
+        log.warning("schema: %s", ex)
     asyncio.create_task(_notify_loop())
