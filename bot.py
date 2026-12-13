@@ -89,27 +89,38 @@ QSTART = re.compile(r"^\s*(да|ок|ага|хорошо)?[,.\s]*(а|и|ну|с�
                     r"нужно ли|надо ли|есть ли|будет ли)\b", re.I)
 RESTART = re.compile(r"начать заново|начн[её]м заново|с начала|другой клиент|спочатку", re.I)
 
-FIELDS = ("country", "basis", "has", "cats", "age", "exp", "target", "geo", "phone")
+FIELDS = ("country", "basis", "has", "lic", "cats", "age", "exp", "target", "geo", "phone")
 RATE, FLOOD_SAID = {}, {}
 
-ACK = {"country": "Записала.", "basis": "Поняла.", "has": "Приняла.",
+ACK = {"country": "Записала.", "basis": "Поняла.", "has": "Приняла.", "lic": "Записала.",
        "cats": "Поняла.", "age": "Приняла.", "exp": "Поняла.", "target": "Записала.",
        "geo": "Записала.", "phone": "Записала номер."}
 
 WARN21 = "Учтите: на C и D берут с 21. Можно сначала B, потом профессиональную — так быстрее."
 
-ORDER = C.ORDER
+ORDER = list(C.ORDER)
+if "lic" not in ORDER and "has" in ORDER:            # страна текущих прав — сразу после «права есть?»
+    ORDER.insert(ORDER.index("has") + 1, "lic")
+ASK_LIC = "Какой страны у вас права сейчас — украинские, польские, немецкие или другие?"
+if "lic" not in C.ASK:
+    C.ASK["lic"] = ASK_LIC
 
 ENUM_COUNTRY = {"PL", "DE", "LT", "RO", "MD", "UA", "BY", "KZ", "RU", "OTHER"}
 ENUM_BASIS = {"vng", "pobyt", "cit", "par", "rez", "other"}
 ENUM_CATS = {"A", "B", "C", "D", "CE", "B,C"}
 ENUM_GEO = {"PL", "LT", "RO", "DE"}
 ENUM_TARGET = {"DE", "BE", "NL", "PL", "LT", "RO"}
+ENUM_LIC = ENUM_COUNTRY | {"BE", "NL"}
 ALLOWED = {"country": {"country", "geo"}, "basis": {"basis"}, "has": {"has", "cats"},
            "cats": {"cats", "has"}, "age": {"age"}, "exp": {"exp"},
            "target": {"target", "geo"}, "geo": {"geo"}, "phone": {"phone"}}
 
 GEO_OK = {"PL", "LT", "RO", "DE"}
+LIC_ADJ = [("UA", re.compile(r"украинск|укр\b|українськ", re.I)),
+           ("MD", re.compile(r"молдав|молдов", re.I)),
+           ("BY", re.compile(r"белорус", re.I)),
+           ("KZ", re.compile(r"казах", re.I)),
+           ("RU", re.compile(r"российск|русск|рф\b", re.I))]
 ADJ = [("DE", re.compile(r"немецк|германск", re.I)),
        ("LT", re.compile(r"литовск", re.I)),
        ("PL", re.compile(r"польск", re.I)),
@@ -193,6 +204,9 @@ def clean(got):
             continue
         if lo <= n <= hi:
             out[f] = n
+    v = got.get("lic")
+    if isinstance(v, str) and v.strip().upper() in ENUM_LIC:
+        out["lic"] = v.strip().upper()
     v = got.get("target")
     if isinstance(v, str) and v.upper() in ENUM_TARGET:
         out["target"] = v.upper()
@@ -223,7 +237,9 @@ def rl(uid):
 
 
 def lbl(f, v):
-    return (C.LAB.get(f) or {}).get(v, v) or "—"
+    lab = C.LAB.get(f) or (C.LAB.get("country") if f == "lic" else None) or {}
+    r = lab.get(v, v)
+    return str(r) if r not in (None, "") else "—"
 
 
 def prof(l):
@@ -315,6 +331,7 @@ def parse(l, t):
 
 def confirm_text(l):
     rows = [("страна проживания", "country"), ("статус", "basis"), ("права", "has"),
+            ("права выданы", "lic"),
             ("категория", "cats"), ("возраст", "age"), ("стаж", "exp"),
             ("страна выдачи", "target"), ("оформление", "geo"), ("телефон", "phone")]
     out = ["Проверю, что записала:"]
@@ -344,11 +361,13 @@ def advance(l):
         cur = "country"
     skip_target = cur == "target" and l.get("country") not in ("DE", "BE", "NL") and not l.get("target")
     empty = cur in FIELDS and (l[cur] is None or l[cur] == "")
-    need = cur in ("age", "exp") and not prof(l)
+    need = (cur in ("age", "exp") and not prof(l)) or (cur == "lic" and l.get("has") != 1)
     if empty and not need and not skip_target:
         return [C.ASK[cur]]
     for s in ORDER[ORDER.index(cur) + 1:]:
         if s in ("age", "exp") and not prof(l):
+            continue
+        if s == "lic" and l.get("has") != 1:
             continue
         if s in FIELDS and l.get(s) not in (None, ""):
             continue
@@ -389,6 +408,13 @@ def step_regex(cur, t):
                 return v
         for v, rx in COUNTRY:
             if v in ENUM_TARGET and re.search(rx, t, re.I):
+                return v
+    if cur == "lic":
+        for v, rx in LIC_ADJ + TARGET_EXTRA:
+            if rx.search(t):
+                return v
+        for v, rx in COUNTRY:
+            if re.search(rx, t, re.I):
                 return v
     if cur == "basis":
         for rx, v in BASIS:
@@ -626,6 +652,7 @@ def card(l):
             ("страна", lbl("country", l["country"]) if l["country"] else None),
             ("статус", lbl("basis", l["basis"]) if l["basis"] else None),
             ("права", ("есть" if l["has"] == 1 else "нет") if l["has"] is not None else None),
+            ("права выданы", lbl("lic", l["lic"]) if l.get("lic") else None),
             ("категория", l["cats"]), ("возраст", l["age"]), ("стаж", l["exp"]),
             ("выдача", lbl("target", l["target"]) if l["target"] else None),
             ("оформление", lbl("geo", l["geo"]) if l["geo"] else None), ("телефон", l.get("phone"))]
