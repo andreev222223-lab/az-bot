@@ -1,4 +1,3 @@
-# railway.toml — сборка из Dockerfile, один реплика, проверка /health
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
