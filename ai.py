@@ -25,7 +25,7 @@ TOPICS = ("value", "price", "scam", "refund", "registry", "exchange", "orig",
           "pause", "friend", "referral", "terms", "cats", "docs")
 
 ENUMS = ("\n"
-         "country — страна, где клиент ЖИВЁТ: PL|DE|LT|RO|MD|UA|BY|KZ|RU|OTHER\n"
+         "country — страна, где клиент ЖИВЁТ: PL|DE|LT|RO|MD|UA|BY|KZ|RU|BE|NL|OTHER\n"
          "basis — основание проживания: vng (ВНЖ), pobyt (карта побыту), cit (гражданство ЕС), "
          "par (§24), rez (ПМЖ, резидент, голубая карта), other\n"
          "has — есть ли у клиента сейчас водительские права: 1 есть, 0 нет\n"
