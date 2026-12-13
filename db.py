@@ -1,12 +1,14 @@
 """db.py — SQLite: WAL, ретраи, бэкапы, база знаний."""
 import os
 import sqlite3
+import threading
 import time
 
 import config as C
 
-_conn = None
+_local = threading.local()
 _READY = set()
+_READY_LOCK = threading.Lock()
 
 FUNNEL = ("country", "basis", "has", "lic", "cats", "age", "exp", "target", "geo",
           "phone", "price_sent", "docs", "miss", "fix", "confirm_sent", "pay_sent",
@@ -17,40 +19,67 @@ ZERO = {"price_sent", "docs", "miss", "fix", "confirm_sent", "pay_sent", "human_
 
 
 def conn():
-    global _conn
-    if _conn is None:
-        os.makedirs(os.path.dirname(C.DB_PATH) or ".", exist_ok=True)
-        _conn = sqlite3.connect(C.DB_PATH, check_same_thread=False, timeout=15)
-        _conn.row_factory = sqlite3.Row
-        _conn.execute("PRAGMA journal_mode=WAL")
-        _conn.execute("PRAGMA busy_timeout=15000")
-        _conn.execute("PRAGMA synchronous=NORMAL")
-    return _conn
+    """Соединение на поток: бот, uvicorn, threadpool и to_thread не мешают друг другу."""
+    c = getattr(_local, "conn", None)
+    if c is not None:
+        return c
+    os.makedirs(os.path.dirname(C.DB_PATH) or ".", exist_ok=True)
+    c = sqlite3.connect(C.DB_PATH, check_same_thread=False, timeout=5,
+                        isolation_level=None)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA busy_timeout=5000")   # до WAL: переключение режима подождёт блокировку
+    try:
+        c.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.OperationalError:
+        pass          # режим уже включён другим процессом и записан в файл — не наша забота
+    c.execute("PRAGMA synchronous=NORMAL")
+    _local.conn = c
+    return c
 
 
-def _write(sql, args=()):
+def exec_write(sql, args=(), many=False):
+    """Запись в транзакции BEGIN IMMEDIATE: блокировка берётся сразу, ожидание вместо падения."""
     last = None
     for i in range(3):
+        c = conn()
         try:
-            c = conn()
-            c.execute("PRAGMA busy_timeout=15000")
-            c.execute(sql, args)
-            c.commit()
-            return
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                if many:
+                    c.executemany(sql, args)
+                else:
+                    c.execute(sql, args)
+                c.commit()
+                return
+            except Exception:
+                c.rollback()
+                raise
         except sqlite3.OperationalError as e:
             last = e
-            if "locked" not in str(e).lower() or i == 2:
+            msg = str(e).lower()
+            again = ("locked" in msg or "busy" in msg or "within a transaction" in msg
+                     or "cannot start" in msg)
+            try:
+                c.rollback()
+            except Exception:
+                pass
+            if not again or i == 2:
                 raise
             time.sleep(0.5 * (i + 1))
     if last:
         raise last
 
 
+def _write(sql, args=()):
+    exec_write(sql, args)
+
+
 def _ensure(table, ddl):
-    if table in _READY:
-        return
-    conn().execute(ddl)
-    _READY.add(table)
+    with _READY_LOCK:
+        if table in _READY:
+            return
+        conn().execute(ddl)
+        _READY.add(table)
 
 
 def _cols():
@@ -116,8 +145,7 @@ def get(uid):
     r = c.execute("SELECT * FROM leads WHERE uid=?", (uid,)).fetchone()
     if r is None:
         now = int(time.time())
-        c.execute("INSERT INTO leads(uid, created, updated) VALUES(?,?,?)", (uid, now, now))
-        c.commit()
+        c.execute("INSERT OR IGNORE INTO leads(uid, created, updated) VALUES(?,?,?)", (uid, now, now))
         r = c.execute("SELECT * FROM leads WHERE uid=?", (uid,)).fetchone()
     return dict(r)
 
@@ -236,14 +264,58 @@ def kb_del(i):
     _write("DELETE FROM kb WHERE id=?", (i,))
 
 
+def kb_update(i, q, a, keys):
+    exec_write("UPDATE kb SET q=?, a=?, keys=? WHERE id=?", (q, a, keys, i))
+
+
+def kb_del_many(ids):
+    clean = []
+    for x in ids:
+        try:
+            clean.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    if not clean:
+        return 0
+    exec_write("DELETE FROM kb WHERE id IN (%s)" % ",".join("?" * len(clean)), tuple(clean))
+    return len(clean)
+
+
+def kb_replace_text(find, repl, where, ids=None):
+    """Массовая замена подстроки одной транзакцией. Возвращает число изменённых записей."""
+    where = [w for w in (where or []) if w in ("q", "a", "keys")]
+    if not find or not where:
+        return 0
+    rows = kb_all(100000)
+    if ids:
+        keep = {str(x) for x in ids}
+        rows = [r for r in rows if str(r.get("id")) in keep]
+    out = []
+    for r in rows:
+        new = {k: str(r.get(k) or "") for k in ("q", "a", "keys")}
+        for k in where:
+            new[k] = new[k].replace(find, repl)
+        if not new["q"].strip() or not new["a"].strip():
+            continue
+        if any(new[k] != str(r.get(k) or "") for k in where):
+            out.append((new["q"], new["a"], new["keys"], r["id"]))
+    if out:
+        exec_write("UPDATE kb SET q=?, a=?, keys=? WHERE id=?", out, many=True)
+    return len(out)
+
+
 def backup():
     import datetime
     import glob
     os.makedirs(C.BACKUP_DIR, exist_ok=True)
-    conn().execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    c = conn()
+    try:
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except Exception:
+        c.execute("PRAGMA wal_checkpoint(PASSIVE)")
     name = os.path.join(C.BACKUP_DIR, "bot-" + datetime.datetime.now().strftime("%Y%m%d-%H%M") + ".db")
     dst = sqlite3.connect(name)
-    conn().backup(dst)
+    c.backup(dst)
     dst.close()
     for f in sorted(glob.glob(os.path.join(C.BACKUP_DIR, "bot-*.db")))[:-14]:
         os.remove(f)
