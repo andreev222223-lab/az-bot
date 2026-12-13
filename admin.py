@@ -27,6 +27,29 @@ REVIEWS = {}
 ORDER = list(C.ORDER)
 STATUSES = ["bot", "new", "active", "handoff", "done", "dead"]
 
+SEED = [
+ ("Сколько по времени делается?", "Срок зависит от страны: от 4 недель до 3 месяцев.", "срок,долго,время,сколько ждать,когда будет"),
+ ("Можно ли общаться на русском?", "Да, с менеджером и нашим человеком общаетесь на русском. Экзамен сдаёт он, вам говорить не нужно.", "русск,язык,по-русски"),
+ ("Какие документы нужны?", "Паспорт, действующие права и подтверждение прописки. Три фото, по одному.", "документ,фото,список,что нужно прислать"),
+ ("Как проходит оплата?", "Двумя частями: 400 € при старте, остальное после сдачи экзамена.", "оплат,платеж,платёж,частями,рассрочк,перевод"),
+ ("Что входит в сумму?", "Школа, экзамен, медкомиссия, психотест, слот, оформление и доставка. Доплат нет.", "входит,включено,за что платить"),
+ ("Вернёте деньги, если передумаю?", "Возврата нет — сумма сразу уходит в работу: медкомиссия, психотест, слот.", "возврат,вернёте,обратно,передума"),
+ ("Права оригинальные?", "Да, документ изготавливает и регистрирует орган страны выдачи.", "оригинал,настоящ,подделк,фальшив"),
+ ("Как проверить права?", "По номеру в реестре страны выдачи. Номер дам после оформления.", "провер,реестр,база,пробе"),
+ ("Заберут ли мои старые права?", "Нет, остаются при вас. Код 70 касается только обмена, мы оформляем новые.", "заберут,изымут,обмен,код 70,старые права"),
+ ("Нужно ли лететь на экзамен?", "Нет. Экзамен по доверенности сдаёт наш человек, вам присутствовать не нужно.", "лететь,присутств,поехать,экзамен сдавать"),
+ ("Какая гарантия?", "Доводим до результата: если не выходит — заканчиваем без доплат.", "гарант,точно получу,100"),
+ ("Договор будет?", "Да, подписываем до оплаты: сроки, сумма, обязательства.", "договор,бумаги,официально"),
+ ("Пришлите реквизиты", "После договора и оплаты. Сейчас нужны только ответы на вопросы.", "реквизит,счёт,счет,iban,куда платить"),
+ ("Медкомиссия обязательна?", "Да, входит в работу, 400 € покрывают её и слот.", "медкомис,врач,психотест,справка"),
+ ("Можно вдвоём с мужем?", "Можно, условия те же, скидок нет.", "вдвоём,вдвоем,вместе,жена,муж,друг"),
+ ("Есть реферальная программа?", "За приведённого человека платим 150 € после его экзамена.", "реферал,приведу,бонус,партнёрк"),
+ ("Права будут действовать по всей Европе?", "Да, права ЕС работают во всех странах Союза и не требуют замены.", "европа,действ,работать,международн"),
+ ("Нужен ли стаж?", "Стаж не обязателен. Если права уже были — скажите, сколько лет за рулём.", "стаж,опыт,сколько лет"),
+ ("А если не сдам?", "Экзамен сдаёт наш человек, поэтому почти не случается. Если что-то идёт не так — доводим без доплат.", "не сдам,провал,не получится"),
+ ("Сколько стоит по Румынии?", "По Румынии 2000 € под ключ, больше ничего не доплачиваете.", "румыни,румыния,бухарест"),
+]
+
 
 def _esc(x):
     return html.escape("" if x is None else str(x))
@@ -97,8 +120,50 @@ pre{{white-space:pre-wrap;word-break:break-word;background:#0b0f14;border:1px so
 .stat b{{display:block;font-size:22px;color:#fff}}.stat span{{color:#8b98a8;font-size:12px}}
 .bar{{height:8px;background:#1f6feb;border-radius:4px;min-width:2px}}
 </style></head><body><header><b>az-bot</b><a href="/">лиды</a><a href="/stats">воронка</a>
-<a href="/export.csv">csv</a><a href="/backup">бэкап</a>
+<a href="/kb">база</a><a href="/export.csv">csv</a><a href="/backup">бэкап</a>
 <span class="meta" style="margin-left:auto">{_esc(extra)}</span></header><main>{body}</main></body></html>""")
+
+
+@app.get("/kb", response_class=HTMLResponse)
+def kb_list(_=Depends(auth)):
+    rows = [_d(r) for r in db.kb_all(300)]
+    trs = "".join(
+        f'<tr><td>{_esc(r["id"])}</td><td>{_esc(r["q"])}</td><td>{_esc(r["a"])}</td>'
+        f'<td class="meta">{_esc(r["keys"])}</td>'
+        f'<td><a class="btn alt" href="/kb/del/{r["id"]}">удалить</a></td></tr>' for r in rows)
+    body = ('<div class="card"><h3>добавить</h3><form method="post" action="/kb/add">'
+            '<p><input name="q" placeholder="вопрос клиента" style="width:100%"></p>'
+            '<p><textarea name="a" placeholder="ответ" style="width:100%;height:90px"></textarea></p>'
+            '<p><input name="keys" placeholder="ключи через запятую" style="width:100%"></p>'
+            '<p><button class="btn">сохранить</button></p></form></div>'
+            '<table><thead><tr><th>id</th><th>вопрос</th><th>ответ</th><th>ключи</th><th></th></tr></thead>'
+            f'<tbody>{trs or "<tr><td colspan=5 class=meta>пусто</td></tr>"}</tbody></table>')
+    return page("база знаний", body, "%d записей" % len(rows))
+
+
+@app.post("/kb/add")
+async def kb_add(request: Request, _=Depends(auth)):
+    f = await request.form()
+    q = (f.get("q") or "").strip()
+    a = (f.get("a") or "").strip()
+    k = (f.get("keys") or "").strip()
+    if q and a:
+        db.kb_add(q, a, k)
+    return RedirectResponse("/kb", status_code=303)
+
+
+@app.get("/kb/del/{i}")
+def kb_del(i: int, _=Depends(auth)):
+    db.kb_del(i)
+    return RedirectResponse("/kb", status_code=303)
+
+
+@app.get("/kb/seed")
+def kb_seed(_=Depends(auth)):
+    if db.kb_count() == 0:
+        for q, a, k in SEED:
+            db.kb_add(q, a, k)
+    return RedirectResponse("/kb", status_code=303)
 
 
 @app.get("/health")
@@ -112,6 +177,7 @@ def index(_=Depends(auth)):
     rows = c.execute("SELECT * FROM leads ORDER BY updated DESC LIMIT 300").fetchall()
     leads = [_d(r) for r in rows]
     counts = {r[0]: r[1] for r in c.execute("SELECT uid, COUNT(*) FROM log GROUP BY uid")}
+    trs = []
     for d in leads:
         uid = d.get("uid")
         st = (d.get("status") or "bot").lower()
