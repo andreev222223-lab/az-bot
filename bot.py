@@ -115,7 +115,7 @@ def rl(uid):
     return None
 
 def lbl(f, v):
-    return C.LAB[f].get(v, v) or "—"
+    return (C.LAB.get(f) or {}).get(v, v) or "—"
 
 def prof(l):
     return bool(l.get("cats")) and bool(re.search(r"C|D", l["cats"]))
@@ -235,7 +235,7 @@ def advance(l):
     for s in ORDER[ORDER.index(cur) + 1:]:
         if s in ("age", "exp") and not prof(l):
             continue
-        if s in FIELDS and l[s] not in (None, ""):
+        if s in FIELDS and l.get(s) not in (None, ""):
             continue
         if s == "target" and l.get("country") not in ("DE", "BE", "NL") and not l.get("target"):
             continue
