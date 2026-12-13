@@ -107,6 +107,12 @@ ALLOWED = {"country": {"country", "geo"}, "basis": {"basis"}, "has": {"has", "ca
            "target": {"target", "geo"}, "geo": {"geo"}, "phone": {"phone"}}
 
 GEO_OK = {"PL", "LT", "RO", "DE"}
+ADJ = [("DE", re.compile(r"немецк|германск", re.I)),
+       ("LT", re.compile(r"литовск", re.I)),
+       ("PL", re.compile(r"польск", re.I)),
+       ("RO", re.compile(r"румынск", re.I))]
+TARGET_EXTRA = ADJ + [("BE", re.compile(r"бельги|брюссел|антверпен", re.I)),
+                      ("NL", re.compile(r"нидерланд|голланд|амстердам|роттердам", re.I))]
 
 LOCKS, SEEN = {}, {}
 SEEN_TTL = 600
@@ -364,7 +370,7 @@ def advance(l):
 
 def step_regex(cur, t):
     if cur == "geo":
-        for v, rx in GEOP:
+        for v, rx in GEOP + ADJ:
             if rx.search(t):
                 return v
         for v, rx in COUNTRY:
@@ -373,6 +379,13 @@ def step_regex(cur, t):
     if cur == "country":
         for v, rx in COUNTRY:
             if re.search(rx, t, re.I):
+                return v
+    if cur == "target":
+        for v, rx in TARGET_EXTRA:
+            if rx.search(t):
+                return v
+        for v, rx in COUNTRY:
+            if v in ENUM_TARGET and re.search(rx, t, re.I):
                 return v
     if cur == "basis":
         for rx, v in BASIS:
