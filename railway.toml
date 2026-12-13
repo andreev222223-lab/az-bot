@@ -1,7 +1,12 @@
+# railway.toml — сборка из Dockerfile, один реплика, проверка /health
 [build]
 builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
 
 [deploy]
 startCommand = "sh start.sh"
+healthcheckPath = "/health"
+healthcheckTimeout = 120
 restartPolicyType = "ALWAYS"
-restartPolicyMaxRetries = 10
+restartPolicyMaxRetries = 20
+numReplicas = 1
