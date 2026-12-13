@@ -425,6 +425,8 @@ async def answer(l, t):
                             l["miss"] = 0
                             q = advance(l)[0]
             it = got.get("intent")
+            prefer_field = bool(found) and len(low) <= 8
+            if it and it in HARD_INTENT and it in C.TXT and not prefer_field:
             if it and it in HARD_INTENT and it in C.TXT:
                 tail = ("\n\n" + C.ASK[l["stage"]]) if l["stage"] in ONB else ""
                 return [C.TXT[it] + tail]
