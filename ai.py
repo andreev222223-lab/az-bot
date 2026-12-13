@@ -189,8 +189,18 @@ async def _post_claude(prompt, temperature, hist, system, max_tokens):
 
 
 async def _post(prompt, temperature, hist=None, system=None, max_tokens=400):
+    """Основной — Claude; если он упал и есть ключ Venice — запасной Venice."""
     if ANTHROPIC_KEY:
-        return await _post_claude(prompt, temperature, hist, system, max_tokens)
+        try:
+            return await _post_claude(prompt, temperature, hist, system, max_tokens)
+        except Exception as e:
+            if not C.VENICE_KEY:
+                raise
+            logging.warning("claude failed, fallback to venice: %s", str(e)[:200])
+    return await _post_venice(prompt, temperature, hist, system, max_tokens)
+
+
+async def _post_venice(prompt, temperature, hist=None, system=None, max_tokens=400):
     msgs = [{"role": "system", "content": system or SYS_EXTRACT}]
     if hist:
         msgs.extend(hist)
@@ -234,13 +244,21 @@ async def diagnose(uid):
                  db.get_meta("ai:%s:%s" % (uid, day)) or 0, C.AI_DAILY)]
     if not enabled():
         return "\n".join(lines)
-    t0 = time.time()
-    try:
-        raw = await _post('Клиента спросили «Водительские права у вас уже есть?», он ответил «Да». '
-                          'Верни только JSON: {"fields":{"has":1}}', 0.0, None, SYS_EXTRACT, 60)
-        lines.append("Тест: ОК за %.1f c, ответ: %s" % (time.time() - t0, (raw or "")[:200]))
-    except Exception as e:
-        lines.append("Тест: ОШИБКА — %s" % str(e)[:400])
+    test = ('Клиента спросили «Водительские права у вас уже есть?», он ответил «Да». '
+            'Верни только JSON: {"fields":{"has":1}}')
+    checks = []
+    if ANTHROPIC_KEY:
+        checks.append(("Claude (" + CLAUDE_MODEL + ")", _post_claude))
+    if C.VENICE_KEY:
+        checks.append(("Venice (" + C.AI_MODEL + ")" + (" — запасной" if ANTHROPIC_KEY else ""),
+                       _post_venice))
+    for name, fn in checks:
+        t0 = time.time()
+        try:
+            raw = await fn(test, 0.0, None, SYS_EXTRACT, 60)
+            lines.append("%s: ОК за %.1f c, ответ: %s" % (name, time.time() - t0, (raw or "")[:150]))
+        except Exception as e:
+            lines.append("%s: ОШИБКА — %s" % (name, str(e)[:300]))
     return "\n".join(lines)
 
 
