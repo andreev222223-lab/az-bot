@@ -298,6 +298,7 @@ ICONS = {
     "nophone": '<path d="M5 4h3.5l1.5 4-2 1.5a11 11 0 0 0 6.5 6.5l1.5-2 4 1.5V19a1.5 1.5 0 0 1-1.6 1.5A16 16 0 0 1 3.5 5.6 1.5 1.5 0 0 1 5 4z"/><path d="M3 3l18 18"/>',
     "tg": '<path d="M21 4 3 11l6 2 2 6 3-4 5 4z"/><path d="m9 13 8-6"/>',
     "copy": '<rect x="8" y="8" width="12" height="12" rx="1.5"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>',
+    "price": '<path d="M3 12V4.5A1.5 1.5 0 0 1 4.5 3H12l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.4"/>',
     "bell": '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
 }
 
@@ -503,6 +504,15 @@ body:has(.bulk.on) .page{padding-bottom:80px}.bulk span{margin-right:auto}.bulk 
 .hist .vd{white-space:pre-wrap;word-break:break-word;color:#4d565e;font-size:12.5px;margin:0 0 6px}
 .hist .del{color:#b84747;text-decoration:line-through}
 .hist .dbtn{margin:0}
+/* цены */
+.pr-amt{font-size:16px;font-weight:700;white-space:nowrap}
+.pr-conf{background:#f7f9fa;border:1px solid #e1e4e6;border-radius:3px;padding:14px 16px;margin:0 0 14px;font-size:15px}
+.pr-conf .old{color:#92989b;text-decoration:line-through}.pr-conf .new{color:#2c8a45;font-weight:700}
+.pr-conf .up{color:#c9711d}.pr-conf .down{color:#2f6bd1}
+.pr-warn{background:#fde8e8;color:#b84747;border:1px solid #f3c2c2;border-radius:3px;padding:9px 12px;margin:0 0 14px;font-weight:700}
+.tag.pr{border-color:#f0c48a;color:#b4691d;background:#fff7ec}
+.err{background:#fde8e8;color:#b84747;border:1px solid #f3c2c2;border-radius:2px;padding:10px 14px;margin-bottom:14px;font-size:14px}
+code.k{background:#eef1f3;border-radius:2px;padding:1px 5px;font-size:12.5px}
 """
 
 KB_DIALOGS = """
@@ -599,7 +609,7 @@ document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',e
 
 def page(title, body, active="", head="", counter="", actions="", search="", views=False):
     nav = [("board", "/", "Сделки"), ("list", "/list", "Список"), ("stats", "/stats", "Аналитика"),
-           ("kb", "/kb", "База знаний"), ("csv", "/export.csv", "Экспорт"), ("backup", "/backup", "Бэкап")]
+           ("kb", "/kb", "База знаний"), ("price", "/prices", "Цены"), ("csv", "/export.csv", "Экспорт"), ("backup", "/backup", "Бэкап")]
     nav_html = "".join(
         f'<a href="{u}" class="{"on" if k == active else ""}">{_icon(k)}<span>{t}</span></a>' for k, u, t in nav)
     vt = ""
@@ -748,6 +758,14 @@ async def _ids_from(request):
     return out
 
 
+PRICE_RE = re.compile(r"(\d[\d\s.,]*\s?(€|eur\b|евро|euro|грн|uah\b|usd\b|долл))|([$€]\s?\d)", re.I)
+
+
+def _has_price(*texts):
+    """Похоже на цену цифрами («1200 евро», «€ 900»). Подстановки {price_b} не считаются."""
+    return any(PRICE_RE.search(re.sub(r"\{[^}]*\}", "", str(t or ""))) for t in texts)
+
+
 FLASH = {"archived": "Убрано в архив: %d", "restored": "Возвращено из архива: %d",
          "purged": "Удалено навсегда: %d", "reverted": "Версия восстановлена"}
 
@@ -762,6 +780,9 @@ def kb_list(request: Request, _=Depends(auth)):
         n = request.query_params.get("n")
         txt = FLASH[code]
         flash = f'<div class="flash">{(txt % int(n)) if "%d" in txt and n and n.isdigit() else txt}</div>'
+    if request.query_params.get("pricehint"):
+        flash += ('<div class="flash no">Сохранено. Похоже, в ответе цена цифрами — лучше подставить '
+                  '<code class="k">{price_…}</code> из раздела «Цены», тогда при смене цены текст обновится сам.</div>')
     if request.query_params.get("replaced") is not None:
         n = request.query_params.get("replaced")
         if n and n.isdigit():
@@ -777,6 +798,8 @@ def kb_list(request: Request, _=Depends(auth)):
             tags += f'<span class="tag">{_esc(r["key"])}</span>'
         if r.get("verbatim"):
             tags += '<span class="tag">дословно</span>'
+        if _has_price(r.get("a")):
+            tags += '<span class="tag pr" title="цена цифрами — замените на {price_…}">цена цифрами</span>'
         if tab == "arch":
             acts = (f'<button type="submit" class="btn sm" form="kb1" formaction="/kb/restore" '
                     f'name="ids" value="{_esc(r["id"])}">восстановить</button> '
@@ -866,6 +889,8 @@ async def kb_add(request: Request, _=Depends(auth)):
     k = (f.get("keys") or "").strip()
     if q and a:
         db.kb_add(q, a, k)
+        if _has_price(a):
+            return RedirectResponse("/kb?pricehint=1", status_code=303)
     return RedirectResponse("/kb", status_code=303)
 
 
@@ -878,6 +903,8 @@ async def kb_edit(i: int, request: Request, _=Depends(auth)):
     k = (f.get("keys") or "").strip()
     if q and a and _kb_get(i):
         db.kb_update(i, q, a, k)
+        if _has_price(a):
+            return RedirectResponse("/kb?pricehint=1#kb%d" % i, status_code=303)
     return RedirectResponse("/kb#kb%d" % i, status_code=303)
 
 
@@ -957,6 +984,170 @@ def kb_seed(_=Depends(auth)):
         for x in KB:
             db.kb_add(x["q"], x["a"], x["keys"])
     return RedirectResponse("/kb", status_code=303)
+
+
+# ---------------------------------------------------------------- цены
+
+PR_ACTIONS = {"edit": "изменение", "revert": "откат"}
+
+PRICE_DIALOG = """
+<dialog id="dPr" class="dlg"><form method="post" id="fPr">
+<h3>Изменить цену <span class="muted" id="pkey"></span></h3>
+<div id="pstep1">
+<label class="l">Название</label><input class="inp" name="title" required>
+<div style="display:flex;gap:10px"><div style="flex:1"><label class="l">Цена (целое число)</label>
+<input class="inp" name="amount" inputmode="numeric" required></div>
+<div style="width:140px"><label class="l">Валюта</label><select class="inp" name="currency">%s</select></div></div>
+</div>
+<div id="pstep2" class="hide"><div class="pr-warn hide" id="pwarn"></div>
+<div class="pr-conf">Ты меняешь цену в боте.<br>Было: <span class="old" id="pold"></span> → Стало: <span class="new" id="pnew"></span>
+<span id="pdiff"></span></div></div>
+<div class="dbtn"><button type="button" class="btn" data-close>Отмена</button>
+<button type="button" class="btn hide" id="pback">Назад</button><button class="btn blue" id="pgo">Дальше</button></div>
+</form></dialog>
+<dialog id="dPh" class="dlg"><form method="post" id="fPh"><h3>История цены <span class="muted" id="phkey"></span></h3>
+<div class="hist" id="phist"><div class="v muted">загружаю…</div></div>
+<div class="dbtn" style="margin-top:14px"><button type="button" class="btn" data-close>Закрыть</button></div></form></dialog>"""
+
+PRICE_JS = """<script>
+(()=>{const SYM={EUR:'€',UAH:'грн',USD:'$'};
+const fmt=(a,c)=>c==='USD'?'$'+a:a+' '+(SYM[c]||c);
+const d=document.getElementById('dPr'),f=document.getElementById('fPr'),s1=document.getElementById('pstep1'),
+s2=document.getElementById('pstep2'),go=document.getElementById('pgo'),back=document.getElementById('pback');let cur=null,step=1;
+function show(n){step=n;s1.classList.toggle('hide',n!==1);s2.classList.toggle('hide',n!==2);back.classList.toggle('hide',n!==2);
+  go.textContent=n===1?'Дальше':'Да, изменить';}
+document.querySelectorAll('[data-pedit]').forEach(b=>b.addEventListener('click',()=>{cur=b.closest('tr').dataset;
+  f.action='/prices/edit/'+cur.key;document.getElementById('pkey').textContent=cur.key;
+  f.title.value=cur.title;f.amount.value=cur.amount;f.currency.value=cur.cur;show(1);d.showModal();f.amount.select();}));
+back.onclick=()=>show(1);
+f.addEventListener('submit',e=>{if(step===2)return;e.preventDefault();
+  const a=parseInt(String(f.amount.value).replace(/\\s/g,''),10),o=parseInt(cur.amount,10);
+  if(!(a>0)){alert('Цена должна быть целым числом больше 0');return;}
+  if(a===o&&f.currency.value===cur.cur&&f.title.value===cur.title){d.close();return;}
+  document.getElementById('pold').textContent=fmt(o,cur.cur);document.getElementById('pnew').textContent=fmt(a,f.currency.value);
+  const pct=o?Math.round((a-o)/o*100):0,pd=document.getElementById('pdiff');
+  pd.textContent=pct?(' ('+(pct>0?'+':'')+pct+'%)'):'';pd.className=pct>0?'up':'down';
+  const w=document.getElementById('pwarn'),big=Math.abs(pct)>50||f.currency.value!==cur.cur;
+  w.textContent=f.currency.value!==cur.cur?'Меняется валюта — проверь, что сумма в новой валюте.':'Большое изменение ('+(pct>0?'+':'')+pct+'%) — проверь нули.';
+  w.classList.toggle('hide',!big);show(2);});
+const dh=document.getElementById('dPh'),ph=document.getElementById('phist');
+document.querySelectorAll('[data-phist]').forEach(b=>b.addEventListener('click',async()=>{const k=b.closest('tr').dataset.key;
+  document.getElementById('phkey').textContent=k;ph.innerHTML='<div class="v muted">загружаю…</div>';dh.showModal();
+  try{const r=await fetch('/prices/hist/'+encodeURIComponent(k));ph.innerHTML=await r.text();}catch(e){ph.innerHTML='<div class="v muted">не загрузилось</div>';}}));
+document.querySelectorAll('dialog [data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
+document.querySelectorAll('dialog').forEach(x=>x.addEventListener('click',e=>{if(e.target===x)x.close();}));
+})();
+</script>"""
+
+
+def _cur_opts(sel=""):
+    return "".join(f'<option value="{k}"{" selected" if k == sel else ""}>{k} ({v})</option>'
+                   for k, v in db.CURRENCIES.items())
+
+
+@app.get("/prices", response_class=HTMLResponse)
+def prices(request: Request, _=Depends(auth)):
+    qp = request.query_params
+    flash = ""
+    if qp.get("err"):
+        flash = f'<div class="err">{_esc(qp.get("err"))}</div>'
+    elif qp.get("done") == "edit":
+        flash = '<div class="flash">Цена изменена</div>'
+    elif qp.get("done") == "same":
+        flash = '<div class="flash no">Ничего не поменялось</div>'
+    elif qp.get("done") == "add":
+        flash = '<div class="flash">Цена добавлена</div>'
+    elif qp.get("done") == "revert":
+        flash = '<div class="flash">Цена возвращена из истории</div>'
+    rows = db.price_all()
+    trs = "".join(
+        f'<tr data-key="{_esc(r["key"])}" data-title="{_esc(r["title"])}" data-amount="{_esc(r["amount"])}" '
+        f'data-cur="{_esc(r["currency"])}"><td>{_esc(r["title"])}</td><td><code class="k">{{{_esc(r["key"])}}}</code></td>'
+        f'<td class="pr-amt">{_esc(db.price_fmt(r["amount"], r["currency"]))}</td>'
+        f'<td class="muted">{_esc(_ts(r.get("updated_at")))}</td>'
+        f'<td style="white-space:nowrap"><button type="button" class="btn sm" data-pedit>изменить</button> '
+        f'<button type="button" class="btn sm" data-phist>история</button></td></tr>' for r in rows)
+    body = (f'<div class="page">{flash}'
+            '<div class="box" style="padding:0"><table class="tbl"><thead><tr><th>название</th><th>подстановка в текст</th>'
+            '<th>цена</th><th>изменена</th><th></th></tr></thead><tbody>'
+            + (trs or '<tr><td colspan="5" class="muted">Цен пока нет — добавь их ниже. '
+                      'Значения берём из текущих текстов бота, ничего не придумываем.</td></tr>')
+            + '</tbody></table></div>'
+            '<div class="box" id="add"><h3 style="margin-bottom:6px">Добавить цену</h3>'
+            '<p class="hint">В текстах базы знаний цена пишется как <code class="k">{ключ}</code>, '
+            'например <code class="k">{price_b}</code>. Удалять цены нельзя — только менять.</p>'
+            '<form method="post" action="/prices/add" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start">'
+            '<input class="inp" name="key" placeholder="ключ, напр. price_b" style="width:180px" required>'
+            '<input class="inp" name="title" placeholder="название, напр. Категория B" style="flex:1;min-width:200px">'
+            '<input class="inp" name="amount" placeholder="цена" inputmode="numeric" style="width:120px" required>'
+            f'<select class="inp" name="currency" style="width:130px">{_cur_opts("EUR")}</select>'
+            '<button class="btn blue">Добавить</button></form></div></div>'
+            + PRICE_DIALOG % _cur_opts() + PRICE_JS)
+    return page("цены", body, "price", "Цены", _n(len(rows), "цена", "цены", "цен"))
+
+
+def _back(err):
+    return RedirectResponse("/prices?" + urlencode({"err": str(err)}), status_code=303)
+
+
+@app.post("/prices/add")
+async def prices_add(request: Request, _=Depends(auth)):
+    _same_site(request)
+    f = await request.form()
+    try:
+        db.price_add(f.get("key"), f.get("title"), f.get("amount"), f.get("currency"))
+    except db.PriceError as e:
+        return _back(e)
+    return RedirectResponse("/prices?done=add", status_code=303)
+
+
+@app.post("/prices/edit/{key}")
+async def prices_edit(key: str, request: Request, _=Depends(auth)):
+    _same_site(request)
+    if not db.price_get(key):
+        raise HTTPException(404, "нет такой цены")
+    f = await request.form()
+    try:
+        n = db.price_set(key, f.get("title"), f.get("amount"), f.get("currency"))
+    except db.PriceError as e:
+        return _back(e)
+    return RedirectResponse("/prices?done=" + ("edit" if n else "same"), status_code=303)
+
+
+@app.get("/prices/hist/{key}", response_class=HTMLResponse)
+def prices_hist(key: str, _=Depends(auth)):
+    if not db.price_get(key):
+        raise HTTPException(404, "нет такой цены")
+    vs = db.price_versions(key)
+    if not vs:
+        return HTMLResponse('<div class="v muted">Цена ещё не менялась.</div>')
+    cur = db.price_get(key)
+    out = []
+    for v in vs:
+        out.append(
+            f'<div class="v"><div class="vh"><time>{_esc(_ts(v.get("ts")))}</time>'
+            f'<span class="vt2">{_esc(PR_ACTIONS.get(v.get("action") or "", v.get("action") or ""))}</span>'
+            f'<button type="submit" class="btn sm" form="fPh" formaction="/prices/revert/{_esc(key)}" name="vid" '
+            f'value="{_esc(v["id"])}" onclick="return confirm(\'Вернуть цену: '
+            f'{_esc(db.price_fmt(cur["amount"], cur["currency"]))} → {_esc(db.price_fmt(v["amount"], v["currency"]))}?\')">'
+            f'вернуть</button></div>'
+            f'<p class="vd">было: <b>{_esc(db.price_fmt(v["amount"], v["currency"]))}</b> · {_esc(v.get("title") or "")}</p></div>')
+    return HTMLResponse("".join(out))
+
+
+@app.post("/prices/revert/{key}")
+async def prices_revert(key: str, request: Request, _=Depends(auth)):
+    _same_site(request)
+    f = await request.form()
+    vid = (f.get("vid") or "").strip()
+    v = db.price_version(int(vid)) if vid.isdigit() else None
+    if not v or v["key"] != key:
+        raise HTTPException(404, "нет такой версии")
+    try:
+        db.price_revert(int(vid))
+    except db.PriceError as e:
+        return _back(e)
+    return RedirectResponse("/prices?done=revert", status_code=303)
 
 
 @app.get("/health")
