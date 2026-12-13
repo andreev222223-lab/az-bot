@@ -1,4 +1,4 @@
-"""db.py — SQLite: WAL, ретраи, бэкапы, база знаний (этап 2А: архив, история, версия)."""
+"""db.py — SQLite: WAL, ретраи, бэкапы, база знаний (2А: архив, история; 2Б: цены)."""
 import os
 import sqlite3
 import threading
@@ -23,6 +23,25 @@ KB_COLS = (("kind", "TEXT DEFAULT 'answer'"), ("key", "TEXT"), ("verbatim", "INT
 
 # записи этих типов нельзя архивировать и удалять (тексты шагов воронки)
 PROTECTED_KINDS = {"flow"}
+
+# цены: ровно то, что лежит в config.PRICE и bot.price_text(), без выдумок.
+# price_other в таблицу не кладём: там пусто, и это «цену называет менеджер».
+PRICE_SEED = (
+    ("price_be", "Бельгия", 2650, "EUR"),
+    ("price_by", "Беларусь", 2300, "EUR"),
+    ("price_cap", "Надбавка за категорию", 200, "EUR"),
+    ("price_de", "Германия", 2650, "EUR"),
+    ("price_kz", "Казахстан", 2300, "EUR"),
+    ("price_lt", "Литва", 2300, "EUR"),
+    ("price_md", "Молдова", 2000, "EUR"),
+    ("price_nl", "Нидерланды", 2650, "EUR"),
+    ("price_pl_max", "Польша, до", 1100, "EUR"),
+    ("price_pl_min", "Польша, от", 900, "EUR"),
+    ("price_prof", "Профессиональная категория, от", 6500, "EUR"),
+    ("price_ro", "Румыния", 2000, "EUR"),
+    ("price_ru", "Россия", 2300, "EUR"),
+    ("price_ua", "Украина", 2000, "EUR"),
+)
 
 
 def conn():
@@ -153,6 +172,14 @@ def _kb_migrate():
         conn().execute("UPDATE kb SET archived=0 WHERE archived IS NULL")
 
 
+def _prices_seed():
+    """INSERT OR IGNORE: правки менеджера переживают деплой, повторный запуск безопасен."""
+    now = int(time.time())
+    for k, title, amount, cur in PRICE_SEED:
+        conn().execute("INSERT OR IGNORE INTO prices(key,title,amount,currency,updated_at) "
+                       "VALUES(?,?,?,?,?)", (k, title, amount, cur, now))
+
+
 def init():
     c = conn()
     c.execute("""CREATE TABLE IF NOT EXISTS leads(
@@ -177,7 +204,14 @@ def init():
         kind TEXT, key TEXT, verbatim INTEGER, archived INTEGER, ts INTEGER, action TEXT)""")
     c.execute("CREATE INDEX IF NOT EXISTS idx_log_uid ON log(uid)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_kbv ON kb_versions(kb_id)")
+    c.execute("""CREATE TABLE IF NOT EXISTS prices(
+        key TEXT PRIMARY KEY, title TEXT, amount INTEGER, currency TEXT, updated_at INTEGER)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS prices_versions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, title TEXT, amount INTEGER, currency TEXT,
+        ts INTEGER, action TEXT)""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_pv ON prices_versions(key)")
     _kb_migrate()
+    _prices_seed()
     c.commit()
 
 
@@ -199,6 +233,7 @@ def migrate():
                    "WHERE status='human' AND (human_until IS NULL OR human_until=0)",
                    (int(time.time()) + 24 * 3600,))
     _kb_migrate()
+    _prices_seed()
     conn().commit()
 
 
@@ -522,6 +557,112 @@ def kb_replace_text(find, repl, where, ids=None):
                 n += 1
         return n
     return _txn(work)
+
+
+# ---------------------------------------------------------------- цены (этап 2Б)
+# Одна цена — одна строка. Любая смена: снимок в prices_versions + kb_version+1 в той же транзакции.
+# Бот в 2Б на них ещё не переключён (это 2Г): здесь только хранение, история и price_text().
+
+CURRENCIES = {"EUR": "€", "UAH": "грн", "USD": "$"}
+PRICE_MAX = 1000000
+
+
+class PriceError(ValueError):
+    pass
+
+
+def price_clean(key, title, amount, currency):
+    """Проверка ввода. Сервер не верит форме: 0, пусто, минус и мусор не пройдут."""
+    key = (key or "").strip().lower()
+    if not key or len(key) > 40 or not all((ch.isalnum() and ch.isascii()) or ch == "_" for ch in key):
+        raise PriceError("ключ: латиница, цифры и _, например price_b")
+    title = (title or "").strip()[:120] or key
+    try:
+        amount = int(str(amount).replace(" ", "").replace("\u00a0", ""))
+    except (TypeError, ValueError):
+        raise PriceError("цена должна быть целым числом")
+    if amount <= 0 or amount > PRICE_MAX:
+        raise PriceError("цена должна быть больше 0 и меньше %d" % PRICE_MAX)
+    currency = (currency or "").strip().upper()
+    if currency not in CURRENCIES:
+        raise PriceError("валюта: " + ", ".join(CURRENCIES))
+    return key, title, amount, currency
+
+
+def price_all():
+    return [dict(r) for r in conn().execute("SELECT * FROM prices ORDER BY key")]
+
+
+def price_get(key):
+    r = conn().execute("SELECT * FROM prices WHERE key=?", (key,)).fetchone()
+    return dict(r) if r else None
+
+
+def _price_snap(c, row, action):
+    c.execute("INSERT INTO prices_versions(key,title,amount,currency,ts,action) VALUES(?,?,?,?,?,?)",
+              (row["key"], row["title"], row["amount"], row["currency"], int(time.time()), action))
+
+
+def price_add(key, title, amount, currency):
+    key, title, amount, currency = price_clean(key, title, amount, currency)
+
+    def work(c):
+        if c.execute("SELECT 1 FROM prices WHERE key=?", (key,)).fetchone():
+            raise PriceError("цена с ключом %s уже есть" % key)
+        c.execute("INSERT INTO prices(key,title,amount,currency,updated_at) VALUES(?,?,?,?,?)",
+                  (key, title, amount, currency, int(time.time())))
+        return 1
+    return _txn(work)
+
+
+def price_set(key, title, amount, currency, action="edit"):
+    """Меняет существующую цену. Возвращает 1, если что-то поменялось, иначе 0."""
+    key, title, amount, currency = price_clean(key, title, amount, currency)
+
+    def work(c):
+        r = c.execute("SELECT * FROM prices WHERE key=?", (key,)).fetchone()
+        if not r:
+            raise PriceError("нет цены %s" % key)
+        row = dict(r)
+        if (row["title"], row["amount"], row["currency"]) == (title, amount, currency):
+            return 0
+        _price_snap(c, row, action)
+        c.execute("UPDATE prices SET title=?, amount=?, currency=?, updated_at=? WHERE key=?",
+                  (title, amount, currency, int(time.time()), key))
+        return 1
+    return _txn(work)
+
+
+def price_versions(key):
+    return [dict(r) for r in conn().execute(
+        "SELECT * FROM prices_versions WHERE key=? ORDER BY id DESC LIMIT 100", (key,))]
+
+
+def price_version(vid):
+    r = conn().execute("SELECT * FROM prices_versions WHERE id=?", (vid,)).fetchone()
+    return dict(r) if r else None
+
+
+def price_revert(vid):
+    v = price_version(vid)
+    if not v:
+        return 0
+    return price_set(v["key"], v["title"], v["amount"], v["currency"], action="revert")
+
+
+def price_fmt(amount, currency):
+    """Ровно как печатает бот сейчас: число, пробел, знак. Без разрядов — так в текстах."""
+    if amount is None:
+        return ""
+    cur = (currency or "EUR").upper()
+    if cur == "USD":
+        return "$%d" % int(amount)
+    return "%d %s" % (int(amount), CURRENCIES.get(cur, "€"))
+
+
+def price_text(key):
+    r = price_get(key)
+    return price_fmt(r["amount"], r["currency"]) if r else ""
 
 
 def backup():
