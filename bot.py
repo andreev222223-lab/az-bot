@@ -599,6 +599,12 @@ async def answer(l, t):
                 # не дублируем: если ответ пересказывает цену или список документов — пропускаем
                 if ans and not overlaps(ans, price + " " + docs):
                     parts.append(ans)
+            if not l.get("phone"):
+                # номер не дали в начале — просим сейчас, документы после номера
+                l["stage"] = "phone"
+                parts.append("Оставьте, пожалуйста, номер телефона — менеджер свяжется по договору. "
+                             "Можно кнопкой ниже 👇")
+                return ["\n\n".join(parts)]
             parts.append(docs)
             return ["\n\n".join(parts)]
 
