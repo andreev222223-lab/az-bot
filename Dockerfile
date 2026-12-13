@@ -1,4 +1,4 @@
-# Dockerfile — python 3.12, без root, /data для тома
+# Dockerfile — python 3.12, /data для тома
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -19,11 +19,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-RUN useradd -m -u 10001 app \
- && mkdir -p /data \
- && chown -R app:app /app /data
-
-USER app
+RUN useradd -m -u 10001 app && mkdir -p /data
 
 EXPOSE 8080
 
