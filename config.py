@@ -12,6 +12,7 @@ ADMIN_PASS = os.getenv("ADMIN_PASS", "")
 ADMIN_IPS = [x.strip() for x in os.getenv("ADMIN_IPS", "").split(",") if x.strip()]
 VENICE_KEY = os.getenv("VENICE_KEY", "")
 AI_MODEL = os.getenv("AI_MODEL", "llama-3.3-70b")
+AI_DAILY = int(os.getenv("AI_DAILY", "60"))
 
 PRICE = {
     "DE": "2650", "PL": "900–1100", "LT": "2300",
