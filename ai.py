@@ -38,6 +38,9 @@ async def turn(text, lead, found, question, facts):
         "has (0|1), cats (A|B|C|D|CE|B,C), age (число), exp (число лет), geo (PL|LT|RO|DE), "
         "phone (строка). intent: price|scam|docs|pause|refund|registry|exchange|noexam|reqs|"
         "guarantee|paystage|terms|friend|referral|meta|dunno|none. conf 0..1.\n"
+       "Опечатки и сокращения приводи к схеме: «внж», «вид на жительство», «карта побыту» → basis; "
+        "«прав нет», «без прав» → has 0; «б», «бэ», «легковая» → cats B. "
+        "Если смысл понятен — заполняй поле, conf ставь выше 0.7.\n"
         + _ctx(lead)
         + "\nКод уже распознал: " + (json.dumps(found, ensure_ascii=False) if found else "нет")
         + "\nСуть вопроса, которым нужно закончить: " + (question or "нет")
