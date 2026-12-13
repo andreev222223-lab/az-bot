@@ -442,7 +442,7 @@ async def answer(l, t):
     allowed = sorted(FIELDS)
     hist = []
     data = None
-    if (C.VENICE_KEY and cur not in ("done", "handoff", "price")
+    if (ai.enabled() and cur not in ("done", "handoff", "price")
             and ai.healthy() and ai.allow(uid)):
         hist = ai.history(uid, skip_last=True)
         try:
@@ -475,6 +475,11 @@ async def answer(l, t):
             l["phone"] = re.sub(r"[^\d+]", "", m_ph.group(1))
     else:
         parse(l, t)
+        # без LLM — та же подстраховка для текущего шага («да», «нет», «ВНЖ», «B»)
+        if cur in FIELDS and l.get(cur) in (None, ""):
+            v = step_regex(cur, t)
+            if v is not None:
+                l[cur] = v
 
     found = {k: l[k] for k in FIELDS if l[k] != before[k]}
     step_done = cur in FIELDS and before.get(cur) in (None, "") and l.get(cur) not in (None, "")
@@ -707,6 +712,13 @@ async def on_start(m: Message):
         return
     await say(m, "Здравствуйте! Продолжим с того места, где остановились.")
     await say(m, C.ASK.get(l["stage"], C.ASK["country"]))
+
+
+@dp.message(Command("ai"))
+async def on_ai(m: Message):
+    if m.from_user.id != C.OWNER_ID:
+        return
+    await m.answer(await ai.diagnose(m.from_user.id))
 
 
 @dp.message(Command("sim"))
