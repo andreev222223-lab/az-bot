@@ -178,7 +178,6 @@ def parse(l, t):
         m = re.search(r"(^|[^\d])(1[6-9]|[2-6]\d|7[0-5])(?![\d])", t)
         if m:
             l["age"] = int(m.group(2))
-         if prof(l) and (l["exp"] is None or ov) and re.search(r"стаж\w*\s+нет|нет стаж|без стаж|не вожу|не водил", t, re.I): l["exp"] = 0
     if prof(l) and (l["exp"] is None or ov):
         m = re.search(r"(\d{1,2})\s*(год|года|лет)", t, re.I)
         if m:
@@ -319,6 +318,10 @@ async def answer(l, t):
         return [C.META.get(l["stage"], "Уточню у менеджера.")]
     if DUNNO.search(low):
         return ["Ничего, подскажу. " + C.META.get(l["stage"], C.ASK.get(l["stage"], ""))]
+    if l["stage"] == "exp" and re.search(r"стаж\w*\s+нет|нет стаж|без стаж|не вожу|не водил", low):
+        l["exp"] = 0
+        l["miss"] = 0
+        return [ACK["exp"]] + advance(l)
 
     if l["stage"] == "confirm":
         if NOPE.search(low) or re.search(r"не верно|исправ", low):
