@@ -64,7 +64,7 @@ FRIEND = re.compile(r"друг|жена|муж|вдвоём|вдвоем|вме�
 REFERRAL = re.compile(r"реферал|партнёрк|партнерк|приведу|бонус за", re.I)
 EXCHANGE = re.compile(r"заберут|изымут|обмен|код 70|останутся ли|заберёте|заберете", re.I)
 ORIG = re.compile(r"оригинал|настоящ|подлинн|не подделк|фальшив", re.I)
-NOEXAM = re.compile(r"без экзамен|не сдавать|экзамены обязательн", re.I)
+NOEXAM = re.compile(r"без экзамен|не сдавать|экзамены обязательн|присутств|приезжать|лететь", re.I)
 REQS = re.compile(r"реквизит|куда платить|счёт|счет|iban|карту пришлите", re.I)
 REGISTRY = re.compile(r"проверьте|проверить можно|regitra|регитр|проб[её]рк|база", re.I)
 SCAM = re.compile(r"кинет|обман|лохотрон|развод|мошенн|доверять|не верю", re.I)
@@ -639,7 +639,13 @@ async def answer(l, t):
         except Exception:
             last = ""
         return ["👍" if last.strip() in (soft, "👍") else soft]
-
+if cur == "geo" and not l["geo"] and re.search(
+            r"без разниц|где скаж|решай|не важно|неважно|люб(ая|ую|ое)|как лучше|сами реш|на ваше", low):
+        l["geo"] = "PL"
+        l["miss"] = 0
+        return (["Тогда предложу Польшу — дешевле и быстрее всего. Вам присутствовать не нужно: "
+                 "экзамен по доверенности сдаёт наш человек."] + advance(l))
+  
     nxt = []
     if hit:
         l["miss"] = 0
@@ -665,13 +671,14 @@ async def answer(l, t):
         ans = await reply_to_question(l, question, topic, low, hist)
         if not ans:
             logging.warning("no answer for question: %r", question)
-            ans = "Хороший вопрос — уточню у менеджера и вернусь с ответом."
-        if ans:
+            ans = "Уточню у коллеги и вернусь с точным ответом."
+       if ans:
             parts = [x for x in (pre, ack, ans) if x]
-            if back:
+            short = C.META.get(cur, "")
+            if short:
+                parts.append(short)
+            elif back:
                 parts.append(back.strip())
-            l["miss"] = 0
-            return ["\n\n".join(parts)]
 
     if hit:
         parts = [x for x in (pre, ack) if x]
