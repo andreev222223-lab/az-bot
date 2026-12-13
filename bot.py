@@ -412,7 +412,8 @@ async def answer(l, t):
             await bot.send_chat_action(l["uid"], "typing")
         except Exception:
             pass
-        got = await ai.turn(t, l, found, q or "", facts)
+        hist = ai.history(l["uid"], skip_last=True)
+        got = await ai.turn(t, l, found, q or "", facts, hist)
         logging.info("ai uid=%s conf=%s", l["uid"], (got or {}).get("conf"))
         if got:
             if got.get("conf", 0) >= 0.55:
