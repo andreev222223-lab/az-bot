@@ -12,7 +12,7 @@ import config as C
 import db
 
 URL = "https://api.venice.ai/api/v1/chat/completions"
-FIELDS = ["country", "basis", "has", "cats", "age", "exp", "target", "geo", "phone"]
+FIELDS = ["country", "basis", "has", "lic", "cats", "age", "exp", "target", "geo", "phone"]
 
 SYS_EXTRACT = ("Ты Юлия, менеджер агентства водительских прав. Разбираешь сообщение "
                "и возвращаешь только JSON.")
@@ -29,6 +29,8 @@ ENUMS = ("\n"
          "basis — основание проживания: vng (ВНЖ), pobyt (карта побыту), cit (гражданство ЕС), "
          "par (§24), rez (ПМЖ, резидент, голубая карта), other\n"
          "has — есть ли у клиента сейчас водительские права: 1 есть, 0 нет\n"
+         "lic — какая страна выдала ТЕКУЩИЕ права клиента (только если права есть): "
+         "UA|PL|DE|LT|RO|MD|BY|KZ|RU|BE|NL|OTHER («украинские» → UA)\n"
          "cats — какую категорию хочет открыть: A|B|C|D|CE|B,C\n"
          "age — возраст (16-75); exp — стаж вождения в годах (0-50)\n"
          "target — страна выдачи прав: DE|BE|NL|PL|LT|RO\n"
