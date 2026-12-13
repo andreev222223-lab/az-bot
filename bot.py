@@ -87,6 +87,9 @@ HANDOFF = re.compile(r"живой человек|живого человека|�
 QSTART = re.compile(r"^\s*(да|ок|ага|хорошо)?[,.\s]*(а|и|ну|скажите|подскажите)?[,\s]*"
                     r"(как|сколько|когда|где|что|почему|зачем|можно|какой|какая|какие|каким|"
                     r"нужно ли|надо ли|есть ли|будет ли)\b", re.I)
+LATER = re.compile(r"позже|попозже|потом|завтра|не сейчас|вечером|на днях|как будет|когда будет|"
+                   r"чуть позже|сейчас нет|нет под рукой|не дома", re.I)
+SAFE_REPLY = re.compile(r"\d|€|евро|eur|гарант|бесплатн|скидк", re.I)
 RESTART = re.compile(r"начать заново|начн[её]м заново|с начала|другой клиент|спочатку", re.I)
 
 FIELDS = ("country", "basis", "has", "lic", "cats", "age", "exp", "target", "geo", "phone")
@@ -170,7 +173,7 @@ def dedupe_reply(uid, texts):
         if (r.get("who") or "") in ("b", "bot"):
             last = (r.get("txt") or "").strip()
             break
-    if not last or texts[-1].strip() != last:
+    if not last or texts[-1].strip() != last or not last.endswith("?"):
         return texts
     tail = texts[-1].strip().split("\n\n")[-1]
     return texts[:-1] + ["Не расслышала — " + tail]
@@ -431,6 +434,13 @@ def step_regex(cur, t):
     return None
 
 
+def overlaps(a, b, k=0.4):
+    """Ответ модели повторяет готовый текст? (доля общих слов от 4 букв)"""
+    wa = set(re.findall(r"\w{4,}", (a or "").lower()))
+    wb = set(re.findall(r"\w{4,}", (b or "").lower()))
+    return bool(wa) and len(wa & wb) / len(wa) >= k
+
+
 def numbers_ok(text, facts):
     nums = re.findall(r"\d+", (text or "").replace(" ", ""))
     src = re.sub(r"\s", "", facts or "")
@@ -582,12 +592,15 @@ async def answer(l, t):
         if YES.search(low):
             l["price_sent"] = 1
             l["stage"] = "docs"
-            out = [price_text(l), C.TXT["docs"]]
-            if concrete:
+            price, docs = price_text(l), C.TXT["docs"]
+            parts = ["Отлично, всё записала 👍", price]
+            if concrete and topic not in ("docs", "docsq", "price"):
                 ans = await reply_to_question(l, question, topic, low, hist)
-                if ans and ans.strip() != out[0].strip():
-                    out = [ans] + out
-            return out
+                # не дублируем: если ответ пересказывает цену или список документов — пропускаем
+                if ans and not overlaps(ans, price + " " + docs):
+                    parts.append(ans)
+            parts.append(docs)
+            return ["\n\n".join(parts)]
 
     if cur == "commit" and (YES.search(low) or READY.search(low)) and not PAUSE.search(low):
         if l["phone"]:
@@ -599,7 +612,20 @@ async def answer(l, t):
         left = 3 - (l["docs"] or 0)
         if left <= 0:
             return ["Все документы уже получила — менеджер скоро напишет."]
-        return ["Жду фото документов (можно файлом). Осталось прислать: " + str(left) + "."]
+        l["miss"] = 0
+        if LATER.search(low):
+            return ["Конечно, без спешки — присылайте, когда будет удобно. "
+                    "Если появятся вопросы, пишите, я на связи 🙂"]
+        if reply and "?" not in reply and not SAFE_REPLY.search(reply):
+            return [reply + "\n\nДокументы можно прислать в любой момент."]
+        soft = ("Хорошо 🙂 Документы можно прислать в любой момент (фото или файлом), "
+                "а если есть вопросы — спрашивайте.")
+        try:
+            last = next((r.get("txt") or "" for r in reversed(db.transcript(uid))
+                         if (r.get("who") or "") in ("b", "bot")), "")
+        except Exception:
+            last = ""
+        return ["👍" if last.strip() in (soft, "👍") else soft]
 
     nxt = []
     if hit:
@@ -613,8 +639,10 @@ async def answer(l, t):
     back = ("\n\n" + "\n\n".join(nxt)) if nxt else ""
     if not back and cur == "confirm":
         back = "\n\nЕсли по данным всё верно — напишите «да»."
-    if not back and cur == "docs":
-        back = "\n\nЖду фото документов: осталось " + str(max(0, 3 - (l["docs"] or 0))) + "."
+    if cur == "docs":
+        back = ""          # на этапе документов не напоминаем после каждого ответа
+        if LATER.search(low):
+            pre = (pre + "\n\n" if pre else "") + "Конечно, присылайте документы, когда будет удобно."
 
     if topic == "pause" and not question and "pause" in C.TXT:
         l["miss"] = 0
@@ -622,6 +650,9 @@ async def answer(l, t):
 
     if question:
         ans = await reply_to_question(l, question, topic, low, hist)
+        if not ans:
+            logging.warning("no answer for question: %r", question)
+            ans = "Хороший вопрос — уточню у менеджера и вернусь с ответом."
         if ans:
             parts = [x for x in (pre, ack, ans) if x]
             if back:
@@ -635,7 +666,7 @@ async def answer(l, t):
             parts.extend(nxt)
         return ["\n\n".join(parts)] if parts else [C.ASK.get(cur, "")]
 
-    if reply and "?" not in reply and not re.search(r"\d|€|евро|eur|гарант|бесплатн|скидк", reply, re.I):
+    if reply and "?" not in reply and not SAFE_REPLY.search(reply):
         l["miss"] = 0
         return [reply + back]
 
