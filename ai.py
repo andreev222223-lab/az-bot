@@ -140,7 +140,7 @@ def allow(uid):
         return False
     key = "ai:%s:%s" % (uid, day)
     n = int(db.get_meta(key) or 0)
-    if n >= C.AI_DAILY:
+    if n >= C.AI_DAILY and uid != C.OWNER_ID:   # владелец тестирует без личного лимита
         return False
     db.set_meta("ai:g:" + day, glob + 1)
     db.set_meta(key, n + 1)
@@ -162,7 +162,8 @@ def _alternate(msgs):
 
 async def _post_claude(prompt, temperature, hist, system, max_tokens):
     msgs = _alternate(list(hist or []) + [{"role": "user", "content": prompt}])
-    body = {"model": CLAUDE_MODEL, "max_tokens": max_tokens, "temperature": temperature,
+    # temperature для новых моделей Claude не передаём — API её отклоняет
+    body = {"model": CLAUDE_MODEL, "max_tokens": max_tokens,
             "system": system or SYS_EXTRACT, "messages": msgs}
     headers = {"x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01",
                "content-type": "application/json"}
