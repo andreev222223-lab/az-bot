@@ -90,3 +90,100 @@ def set_meta(k, v):
 def get_meta(k):
     r = conn().execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
     return r["v"] if r else None
+
+# --- совместимость: базовый API лидов ---
+
+_READY = set()
+_FUNNEL = ("country", "basis", "has", "cats", "age", "exp", "target", "geo",
+           "phone", "price_sent", "docs", "miss", "fix", "confirm_sent",
+           "pay_sent", "human_until", "score")
+
+
+def _ensure(table, ddl):
+    if table in _READY:
+        return
+    conn().execute(ddl)
+    _READY.add(table)
+
+
+def _cols():
+    try:
+        return {r[1] for r in conn().execute("PRAGMA table_info(leads)")}
+    except Exception:
+        return set()
+
+
+def get(uid):
+    c = conn()
+    r = c.execute("SELECT * FROM leads WHERE uid=?", (uid,)).fetchone()
+    if r is None:
+        now = int(time.time())
+        c.execute("INSERT INTO leads(uid, created, updated) VALUES(?,?,?)", (uid, now, now))
+        c.commit()
+        r = c.execute("SELECT * FROM leads WHERE uid=?", (uid,)).fetchone()
+    return dict(r)
+
+
+def save(l):
+    cols = _cols()
+    l["updated"] = int(time.time())
+    keys = [k for k in l if k != "uid" and k in cols]
+    if not keys:
+        return
+    _write("UPDATE leads SET " + ",".join(k + "=?" for k in keys) + " WHERE uid=?",
+           tuple([l[k] for k in keys] + [l["uid"]]))
+
+
+def log(uid, who, txt):
+    _ensure("log", "CREATE TABLE IF NOT EXISTS log("
+                   "id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, who TEXT, txt TEXT, ts INTEGER)")
+    _write("INSERT INTO log(uid, who, txt, ts) VALUES(?,?,?,?)",
+           (uid, who, str(txt or "")[:4000], int(time.time())))
+
+
+def reset(uid, sim=0):
+    cols = _cols()
+    clear = [k for k in _FUNNEL if k in cols]
+    sets = "stage='country'"
+    if clear:
+        sets += "," + ",".join(k + "=NULL" for k in clear)
+    sets += ",sim=?"
+    _write("UPDATE leads SET " + sets + " WHERE uid=?", (sim, uid))
+
+
+def fresh():
+    return [dict(r) for r in conn().execute(
+        "SELECT * FROM leads WHERE stage NOT IN ('done','handoff') AND sim=0 "
+        "ORDER BY updated DESC LIMIT 50")]
+
+
+def transcript(uid):
+    _ensure("log", "CREATE TABLE IF NOT EXISTS log("
+                   "id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, who TEXT, txt TEXT, ts INTEGER)")
+    return [dict(r) for r in conn().execute("SELECT * FROM log WHERE uid=? ORDER BY id", (uid,))]
+
+
+def stats():
+    try:
+        return {r[0]: r[1] for r in conn().execute("SELECT stage, COUNT(*) FROM leads GROUP BY stage")}
+    except Exception:
+        return {}
+
+
+def touch_stage(uid, stage):
+    _ensure("stage_log", "CREATE TABLE IF NOT EXISTS stage_log("
+                         "id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, stage TEXT, ts INTEGER)")
+    _write("INSERT INTO stage_log(uid, stage, ts) VALUES(?,?,?)", (uid, stage, int(time.time())))
+
+
+def files_add(uid, path, kind):
+    _ensure("files", "CREATE TABLE IF NOT EXISTS files("
+                     "id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, path TEXT, kind TEXT, ts INTEGER)")
+    _write("INSERT INTO files(uid, path, kind, ts) VALUES(?,?,?,?)", (uid, path, kind, int(time.time())))
+
+
+def files_of(uid):
+    try:
+        return [dict(r) for r in conn().execute("SELECT * FROM files WHERE uid=?", (uid,))]
+    except Exception:
+        return []
