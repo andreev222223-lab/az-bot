@@ -1,7 +1,8 @@
 import asyncio, logging, os, re, time
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
-from aiogram.types import Message, FSInputFile, ErrorEvent
+from aiogram.types import (Message, FSInputFile, ErrorEvent,
+                           ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove)
 from aiogram.client.default import DefaultBotProperties
 from PIL import Image
 
@@ -9,6 +10,12 @@ import config as C
 import db
 
 logging.basicConfig(level=logging.INFO)
+
+UKR = str.maketrans({"і": "и", "ї": "и", "є": "е", "ґ": "г", "щ": "ш",
+                     "І": "И", "Ї": "И", "Є": "Е", "Ґ": "Г", "Щ": "Ш"})
+
+def norm(t):
+    return t.translate(UKR)
 
 COUNTRY = [
     ("PL", r"польш|польск|варшав|краков|познан|вроцлав|гдан|люблин|(^|[\s,.])pl(?![a-z])"),
@@ -22,9 +29,9 @@ COUNTRY = [
     ("RU", r"росси|москв|питер|санкт|(^|[\s,.])рф(?![а-яё])|(^|[\s,.])ru(?![a-z])"),
 ]
 LIVE = re.compile(r"живу|прожива|нахожусь|находит|я в |из |граждан|родом|приехал|переехал|переехала|живём|живем|прописан|мельдун|работаю в ", re.I)
-HASWORD = re.compile(r"прав|ву|удостоверен", re.I)
-LIC = re.compile(r"права|прав нет|ву|в/у|удостоверен|(^|[\s,.])(рф|ru|by|kz|ua|узб)(?![a-zа-яё])", re.I)
-NO_LIC = re.compile(r"прав нет|нет прав|не имею прав|без прав|прав не было|не получал|не сдавал|никогда не было", re.I)
+HASWORD = re.compile(r"прав|ву|удостоверен|посвидчен|водийськ", re.I)
+LIC = re.compile(r"права|прав нет|ву|в/у|удостоверен|посвидчен|водийськ|(^|[\s,.])(рф|ru|by|kz|ua|узб)(?![a-zа-яё])", re.I)
+NO_LIC = re.compile(r"прав нет|нет прав|не имею прав|без прав|прав не было|не получал|не сдавал|никогда не было|нема", re.I)
 PAST = re.compile(r"с \d{4}|с \d{2} года|давно|стаж|категория есть|есть кат", re.I)
 YES_LIC = re.compile(r"есть права|права есть|имеются|есть ву|есть в/у", re.I)
 BASIS = [(r"внж|вид на жительство|карт[аы] побыту|побыт|мельдун|прописк", "vng"),
@@ -47,13 +54,15 @@ GEOP = [("LT", re.compile(r"литв|вильнюс|каунас|regitra|рег�
         ("RO", re.compile(r"румын|бухарест", re.I)),
         ("PL", re.compile(r"польш|варшав", re.I)),
         ("DE", re.compile(r"германи|берлин", re.I))]
-NEGW = re.compile(r"не |нет |кроме |без ", re.I)
+NEGW = re.compile(r"не |нет |нема|кроме |без ", re.I)
 
 PAUSE = re.compile(r"передума|позже|потом|не сейчас|не готов|подождём|подождем|отлож", re.I)
+CALLQ = re.compile(r"не удобно говорить|неудобно говорить|хочу тут|хочу здесь|напишите здесь|перезвон|не могу говорить", re.I)
 REFUND = re.compile(r"возврат|вернёте|вернете|деньги обратно|вернуть", re.I)
 FRIEND = re.compile(r"друг|жена|муж|вдвоём|вдвоем|вместе|брат|сестр|сын|дочь|знаком|два человека|нас двое", re.I)
 REFERRAL = re.compile(r"реферал|партнёрк|партнерк|приведу|бонус за", re.I)
 EXCHANGE = re.compile(r"заберут|изымут|обмен|код 70|останутся ли|заберёте|заберете", re.I)
+ORIG = re.compile(r"оригинал|настоящ|подлинн|не подделк|фальшив", re.I)
 NOEXAM = re.compile(r"без экзамен|не сдавать|экзамены обязательн", re.I)
 REQS = re.compile(r"реквизит|куда платить|счёт|счет|iban|карту пришлите", re.I)
 REGISTRY = re.compile(r"проверьте|проверить можно|regitra|регитр|проб[её]рк|база", re.I)
@@ -64,15 +73,16 @@ DOCSQ = re.compile(r"какие документ|документы|список
 CONTRACT = re.compile(r"договор", re.I)
 GUARANTEE = re.compile(r"гарант|точно полу|получу ли|100 ?%", re.I)
 PAYSTAGE = re.compile(r"как оплат|оплат[аеу]|платеж|платёж|рассрочк|частями", re.I)
-PRICEQ = re.compile(r"стои|цена|цен[аыу]|сколько сто|почём|почем|прайс", re.I)
+PRICEQ = re.compile(r"стои|цена|цен[аыу]|сколько сто|почём|почем|прайс|скільк|кошту", re.I)
 TERMS = re.compile(r"сколько дней|сколько по времени|как долго|сроки|срок|когда буду|за сколько сдела", re.I)
-METAQ = re.compile(r"это как|как это|не понял шаг|что делать|объясни", re.I)
+METAQ = re.compile(r"это как|как это|не понял|что делать|объясни|что нужно|что от меня|что ввести|что писать|не понятно|непонятно", re.I)
+DUNNO = re.compile(r"не знаю|не уверен|не помню|хз", re.I)
 YES = re.compile(r"^\s*(да|ага|верно|всё верно|все верно|подтверждаю|ок|окей)\b", re.I)
 NOPE = re.compile(r"^\s*(нет|неа|не верно|неверно|не так)\b", re.I)
-GREET = re.compile(r"^\s*(привет|здравствуй|здорово|добрый|хай|доброе)", re.I)
-THANKS = re.compile(r"спасибо|благодар|спс", re.I)
+GREET = re.compile(r"^\s*(привет|здравствуй|здорово|добрый|хай|доброе|вітаю|привіт)", re.I)
+THANKS = re.compile(r"спасибо|благодар|спс|дякую", re.I)
 HANDOFF = re.compile(r"менеджер|человек[ау]?|позовите|соедините|оператор", re.I)
-RESTART = re.compile(r"заново|с начала|сброс|другой клиент", re.I)
+RESTART = re.compile(r"заново|с начала|сброс|другой клиент|спочатку", re.I)
 
 FIELDS = ("country", "basis", "has", "cats", "age", "exp", "target", "geo", "phone")
 RATE, FLOOD_SAID = {}, {}
@@ -83,9 +93,9 @@ def rl(uid):
     if now - b[1] > 60:
         b[0] = 0
         b[1] = now
-    if b[0] >= 12:
+    if b[0] >= 15:
         return "flood"
-    if now - b[2] < 0.4:
+    if now - b[2] < 0.3:
         return "gap"
     b[0] += 1
     b[2] = now
@@ -106,6 +116,10 @@ def cats_from(t):
     m = CATNUM.search(t)
     if m:
         return CATMAP.get(m.group(1))
+    if re.search(r"категори[яюи]\s*[вb](?![а-яёa-z])", t, re.I):
+        return "B"
+    if re.fullmatch(r"\s*[вb]\s*", t, re.I):
+        return "B"
     hits = []
     for v, rx in CATDESC:
         m = rx.search(t)
@@ -226,6 +240,7 @@ def answer(l, t):
 
     if RESTART.search(low):
         db.reset(l["uid"])
+        db._write("UPDATE leads SET status='bot', human_until=0 WHERE uid=?", (l["uid"],))
         l.update(stage="country", country=None, basis=None, has=None, cats=None, age=None,
                  exp=None, target=None, geo=None, phone=None, price_sent=0, docs=0, miss=0, fix=0)
         return ["Начнём заново. В какой стране вы живёте?"]
@@ -233,13 +248,17 @@ def answer(l, t):
         return ["Здравствуйте! Слушаю. " + C.ASK.get(l["stage"], C.ASK["country"])]
     if THANKS.search(low) and len(low) < 30:
         return ["Пожалуйста. Если готовы — идём дальше: " + C.ASK.get(l["stage"], "")]
+    if CALLQ.search(low):
+        return ["Всё можно здесь, звонок не обязателен. " + C.ASK.get(l["stage"], "")]
     if PAUSE.search(low) and not PRICEQ.search(low):
         return [C.TXT["pause"]]
     if HANDOFF.search(low):
+        if l["stage"] == "handoff":
+            return ["Менеджер уже подключится."]
         l["stage"] = "handoff"
         return ["__handoff__"]
-    for rx, key in [(REFUND, "refund"), (EXCHANGE, "exchange"), (NOEXAM, "noexam"),
-                    (REQS, "reqs"), (REGISTRY, "registry"), (SCAM, "scam"),
+    for rx, key in [(REFUND, "refund"), (EXCHANGE, "exchange"), (ORIG, "orig"),
+                    (NOEXAM, "noexam"), (REQS, "reqs"), (REGISTRY, "registry"), (SCAM, "scam"),
                     (OFFENCE, "offence"), (MED, "med"), (DOCSQ, "docs"),
                     (CONTRACT, "contract"), (GUARANTEE, "guarantee"), (PAYSTAGE, "paystage")]:
         if rx.search(low):
@@ -248,7 +267,7 @@ def answer(l, t):
         return [C.TXT["friend"]]
     if REFERRAL.search(low):
         return [C.TXT["referral"]]
-    if TERMS.search(low) and not re.search(r"стои|цена", low):
+    if TERMS.search(low) and not PRICEQ.search(low):
         return [C.TXT["terms"]]
     if CATLIKE.search(low) and l["stage"] == "cats" and not l["cats"] and not cats_from(low):
         return [C.TXT["catlike"]]
@@ -259,6 +278,8 @@ def answer(l, t):
         return ["Коротко: " + price_text(l) + "\nВернёмся к деталям — " + C.ASK.get(l["stage"], "")]
     if METAQ.search(low) and l["stage"] != "confirm":
         return [C.META.get(l["stage"], "Уточню у менеджера.")]
+    if DUNNO.search(low):
+        return ["Ничего, подскажу. " + C.META.get(l["stage"], C.ASK.get(l["stage"], ""))]
 
     if l["stage"] == "confirm":
         if NOPE.search(low) or re.search(r"не верно|исправ", low):
@@ -299,7 +320,9 @@ def answer(l, t):
         return res + next_stage(l)
 
     l["miss"] += 1
-    if l["miss"] >= 2:
+    if l["stage"] == "handoff":
+        return ["Менеджер уже подключится. Если вопрос срочный — напишите «менеджер» ещё раз."]
+    if l["miss"] >= 3:
         l["stage"] = "handoff"
         return ["__handoff__"]
     tail = C.META.get(l["stage"])
@@ -309,17 +332,22 @@ def card(l):
     rows = [("ID", l["uid"]), ("Имя", l.get("name")), ("Юзер", l.get("uname")),
             ("страна", lbl("country", l["country"]) if l["country"] else None),
             ("статус", lbl("basis", l["basis"]) if l["basis"] else None),
-            ("права", lbl("has", l["has"]) if l["has"] is not None else None),
+            ("права", ("есть" if l["has"] == 1 else "нет") if l["has"] is not None else None),
             ("категория", l["cats"]), ("возраст", l["age"]), ("стаж", l["exp"]),
-            ("выдача", l["target"]), ("оформление", l["geo"]), ("телефон", l.get("phone"))]
+            ("выдача", lbl("target", l["target"]) if l["target"] else None),
+            ("оформление", lbl("geo", l["geo"]) if l["geo"] else None), ("телефон", l.get("phone"))]
     return "ЛИД\n" + "\n".join(str(a) + ": " + str(b) for a, b in rows if b not in (None, ""))
 
 bot = Bot(C.BOT_TOKEN, default=DefaultBotProperties(parse_mode=None))
 dp = Dispatcher()
 
-async def send_all(m, texts):
-    for t in texts:
-        await m.answer(t)
+phone_kb = ReplyKeyboardMarkup(
+    keyboard=[[KeyboardButton(text="Отправить номер", request_contact=True)]],
+    resize_keyboard=True, one_time_keyboard=True)
+
+async def send_all(m, texts, markup=None):
+    for i, t in enumerate(texts):
+        await m.answer(t, reply_markup=markup if i == len(texts) - 1 else None)
         await asyncio.sleep(0.3)
 
 async def do_handoff(m, l):
@@ -403,6 +431,7 @@ async def on_reset(m: Message):
         return
     db.get(m.from_user.id)
     db.reset(m.from_user.id, sim=0)
+    db._write("UPDATE leads SET status='bot', human_until=0 WHERE uid=?", (m.from_user.id,))
     RATE.pop(m.from_user.id, None)
     FLOOD_SAID.pop(m.from_user.id, None)
     await m.answer("Сброшено. " + C.ASK["country"])
@@ -448,12 +477,25 @@ async def on_photo(m: Message):
     await m.answer("Все три на месте. Передаю менеджеру на проверку — она напишет по договору и оплате.")
     await do_handoff(m, l)
 
+@dp.message(F.contact)
+async def on_contact(m: Message):
+    l = db.get(m.from_user.id)
+    if l["stage"] != "phone":
+        await m.answer("Номер записала.", reply_markup=ReplyKeyboardRemove())
+        return
+    l["phone"] = re.sub(r"[^\d+]", "", m.contact.phone_number)
+    db.save(l)
+    db.rescore(l)
+    await m.answer("Записала номер.", reply_markup=ReplyKeyboardRemove())
+    await send_all(m, next_stage(l))
+
 @dp.message(F.voice)
 async def on_voice(m: Message):
     await m.answer(C.TXT["voice"])
 
 @dp.message(F.text)
 async def on_text(m: Message):
+    txt = norm(m.text)
     r = rl(m.from_user.id)
     if r == "flood":
         if time.time() - FLOOD_SAID.get(m.from_user.id, 0) > 45:
@@ -461,19 +503,20 @@ async def on_text(m: Message):
             await m.answer(C.TXT["flood"])
         return
     if r == "gap":
-        await asyncio.sleep(0.4)
+        await asyncio.sleep(0.3)
     l = db.get(m.from_user.id)
     l["name"] = m.from_user.full_name
     l["uname"] = ("@" + m.from_user.username) if m.from_user.username else None
     db.log(m.from_user.id, "u", m.text)
-    texts = answer(l, m.text)
+    texts = answer(l, txt)
     db.rescore(l)
     db.save(l)
     db.touch_stage(m.from_user.id, l["stage"])
     if texts == ["__handoff__"]:
         await do_handoff(m, l)
         return
-    await send_all(m, texts)
+    markup = phone_kb if l["stage"] == "phone" else ReplyKeyboardRemove()
+    await send_all(m, texts, markup)
 
 @dp.errors()
 async def on_error(event: ErrorEvent):
