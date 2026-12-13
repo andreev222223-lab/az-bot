@@ -39,6 +39,8 @@ async def turn(text, lead, found, question, facts):
         "phone (строка). intent: price|scam|docs|pause|refund|registry|exchange|noexam|reqs|"
         "guarantee|paystage|terms|friend|referral|meta|dunno|none. conf 0..1.\n"
        "Опечатки и сокращения приводи к схеме: «внж», «вид на жительство», «карта побыту» → basis; "
+       "Приоритет: если сообщение отвечает на текущий вопрос — заполняй поле, а intent ставь none. "
+        "Короткие ответы вроде «РФ», «Б», «24», «да» — это поля, не темы.\n"
         "«прав нет», «без прав» → has 0; «б», «бэ», «легковая» → cats B. "
         "Если смысл понятен — заполняй поле, conf ставь выше 0.7.\n"
         + _ctx(lead)
