@@ -43,6 +43,9 @@ RETRY_CODES = (429, 500, 502, 503, 504, 529)
 
 # Провайдер: если задан ANTHROPIC_KEY — Claude, иначе Venice.
 ANTHROPIC_KEY = getattr(C, "ANTHROPIC_KEY", "") or os.getenv("ANTHROPIC_KEY", "")
+# AI_PROVIDER=venice — временно сделать Venice основной, не удаляя ключ Claude
+if os.getenv("AI_PROVIDER", "").strip().lower() == "venice" and C.VENICE_KEY:
+    ANTHROPIC_KEY = ""
 CLAUDE_MODEL = getattr(C, "CLAUDE_MODEL", "") or os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 
