@@ -82,7 +82,8 @@ YES = re.compile(r"^\s*(да|ага|верно|всё верно|все верн
 NOPE = re.compile(r"^\s*(нет|неа|не верно|неверно|не так)\b", re.I)
 GREET = re.compile(r"^\s*(привет|здравствуй|здорово|добрый|хай|доброе|вітаю|привіт)", re.I)
 THANKS = re.compile(r"спасибо|благодар|спс|дякую", re.I)
-HANDOFF = re.compile(r"менеджер|живой человек|позовите|соедините|оператор|перезвон", re.I)
+HANDOFF = re.compile(r"живой человек|живого человека|позовите|соедините|переключите|"
+                     r"(хочу|дайте|нужен|нужна) (с )?менеджер|свяжите (меня )?с менеджер|перезвоните", re.I)
 RESTART = re.compile(r"начать заново|начн[её]м заново|с начала|другой клиент|спочатку", re.I)
 
 FIELDS = ("country", "basis", "has", "cats", "age", "exp", "target", "geo", "phone")
@@ -104,6 +105,8 @@ ENUM_TARGET = {"DE", "BE", "NL", "PL", "LT", "RO"}
 ALLOWED = {"country": {"country", "geo"}, "basis": {"basis"}, "has": {"has", "cats"},
            "cats": {"cats", "has"}, "age": {"age"}, "exp": {"exp"},
            "target": {"target", "geo"}, "geo": {"geo"}, "phone": {"phone"}}
+
+GEO_OK = {"PL", "LT", "RO", "DE"}
 
 LOCKS, SEEN = {}, {}
 SEEN_TTL = 600
@@ -290,7 +293,7 @@ def parse(l, t):
                 if NEGW.search(t[max(0, m.start() - 6):m.start()]):
                     l["geo"] = None
                 break
-    if not l["phone"] or ov:
+    if (not l["phone"] or ov) and l["stage"] in ("commit", "phone", "confirm"):
         m = re.search(r"(\+?\d[\d\s\-()]{8,})", t)
         if m:
             l["phone"] = re.sub(r"[^\d+]", "", m.group(1))
@@ -355,6 +358,27 @@ def advance(l):
     return []
 
 
+def step_regex(cur, t):
+    if cur == "geo":
+        for v, rx in GEOP:
+            if rx.search(t):
+                return v
+        for v, rx in COUNTRY:
+            if v in GEO_OK and re.search(rx, t, re.I):
+                return v
+    if cur == "country":
+        for v, rx in COUNTRY:
+            if re.search(rx, t, re.I):
+                return v
+    return None
+
+
+def numbers_ok(text, facts):
+    nums = re.findall(r"\d+", (text or "").replace(" ", ""))
+    src = re.sub(r"\s", "", facts or "")
+    return all(n in src for n in nums)
+
+
 def stage_hit(l, t):
     s = l["stage"]
     if s == "country":
@@ -378,7 +402,7 @@ async def answer(l, t):
     if not low:
         return [C.ASK.get(cur, "")]
 
-    if RESTART.search(low):
+    if RESTART.search(low) and len(low.split()) <= 4:
         db.reset(uid)
         l.update(db.get(uid))
         return [C.ASK["country"]]
@@ -392,7 +416,7 @@ async def answer(l, t):
     allowed = sorted(FIELDS)
     hist = []
     data = None
-    if (C.VENICE_KEY and cur not in ("done", "handoff", "confirm", "docs", "price")
+    if (C.VENICE_KEY and cur not in ("done", "handoff", "price")
             and ai.healthy() and ai.allow(uid)):
         hist = ai.history(uid, skip_last=True)
         try:
@@ -406,26 +430,32 @@ async def answer(l, t):
     reply = ""
     if data:
         for f, v in clean(data.get("fields") or {}).items():
-            if not l.get(f) or was_fix:
+            if l.get(f) in (None, "") or was_fix:
                 l[f] = v
+        if was_fix:
+            l["fix"] = 0
         question = (data.get("question") or "").strip()
         topic = data.get("topic")
         reply = (data.get("reply") or "").strip()
-        if data.get("wants_restart"):
-            db.reset(uid)
-            l.update(db.get(uid))
-            return [C.ASK["country"]]
         if data.get("wants_human") and cur not in ("done", "handoff"):
             l["stage"] = "handoff"
             return ["__handoff__"]
+        if cur in FIELDS and l.get(cur) in (None, ""):
+            v = step_regex(cur, t)
+            if v:
+                l[cur] = v
         m_ph = re.search(r"(\+?\d[\d\s\-()]{8,})", t)
-        if m_ph and not l["phone"]:
+        if m_ph and not l["phone"] and cur in ("commit", "phone", "confirm"):
             l["phone"] = re.sub(r"[^\d+]", "", m_ph.group(1))
     else:
         parse(l, t)
 
     found = {k: l[k] for k in FIELDS if l[k] != before[k]}
-    hit = bool(found) or stage_hit(l, t)
+    step_done = cur in FIELDS and before.get(cur) in (None, "") and l.get(cur) not in (None, "")
+    if step_done and "?" not in t:
+        question, topic = "", None
+    ack = ACK.get(cur, "") if step_done else ""
+    hit = bool(found) or (data is None and stage_hit(l, t))
 
     pre = ""
     if THANKS.search(low):
@@ -438,9 +468,14 @@ async def answer(l, t):
 
     if cur == "confirm":
         if NOPE.search(low) or re.search(r"не верно|исправ", low):
-            l["fix"] = 1
-            parse(l, t)
+            if data:
+                for f, v in clean(data.get("fields") or {}).items():
+                    l[f] = v
+            else:
+                l["fix"] = 1
+                parse(l, t)
             if any(l[k] != before[k] for k in FIELDS):
+                l["fix"] = 0
                 return [confirm_text(l)]
             l["fix"] = 1
             return ["Что поправить?"]
@@ -449,11 +484,17 @@ async def answer(l, t):
             l["stage"] = "docs"
             return [price_text(l), C.TXT["docs"]]
 
-    if cur == "commit" and (YES.search(low) or READY.search(low)):
+    if cur == "commit" and (YES.search(low) or READY.search(low)) and not PAUSE.search(low):
         if l["phone"]:
             return advance(l) or ["Спасибо, всё записала."]
         l["stage"] = "phone"
         return [C.ASK["phone"]]
+
+    if cur == "docs" and not question:
+        left = 3 - (l["docs"] or 0)
+        if left <= 0:
+            return ["Все документы уже получила — менеджер скоро напишет."]
+        return ["Жду фото документов (можно файлом). Осталось прислать: " + str(left) + "."]
 
     nxt = []
     if hit:
@@ -466,6 +507,10 @@ async def answer(l, t):
 
     back = ("\n\n" + "\n\n".join(nxt)) if nxt else ""
 
+    if topic == "pause" and not question and "pause" in C.TXT:
+        l["miss"] = 0
+        return [C.TXT["pause"]]
+
     if question:
         ans = ""
         if topic == "price":
@@ -473,33 +518,34 @@ async def answer(l, t):
                 l["price_sent"] = 1
                 ans = price_text(l)
             else:
-                ans = ("Цена зависит от страны оформления — назову точно, "
-                       "как только определимся.")
+                ans = "Цена зависит от страны оформления — назову точно, как только определимся."
         elif topic and topic in C.TXT:
             ans = C.TXT[topic]
         else:
-            kb = db.kb_find(question) or db.kb_find(low)
-            if kb:
-                ans = kb
-            else:
-                facts = "\n".join(C.TXT.values())
-                if l["price_sent"]:
-                    facts = price_text(l) + "\n" + facts
-                ans = await ai.answer(question, l, facts, hist)
+            kb = "\n".join("В: " + (r.get("q") or "") + "\nО: " + (r.get("a") or "")
+                           for r in db.kb_all())
+            facts = (kb + "\n" if kb else "") + "\n".join(str(x) for x in C.TXT.values())
+            if l["price_sent"]:
+                facts = price_text(l) + "\n" + facts
+            ans = await ai.answer(question, l, facts, hist)
+            if not numbers_ok(ans, facts):
+                logging.warning("answer: invented numbers: %s", ans)
+                ans = "Уточню у менеджера и вернусь с точным ответом."
+            ans = ans or db.kb_find(low) or ""
         if ans:
-            parts = [x for x in (pre, ACK.get(cur, "") if hit else "", ans) if x]
+            parts = [x for x in (pre, ack, ans) if x]
             if back:
                 parts.append(back.strip())
             l["miss"] = 0
             return ["\n\n".join(parts)]
 
     if hit:
-        parts = [x for x in (pre, ACK.get(cur, "")) if x]
+        parts = [x for x in (pre, ack) if x]
         if nxt:
             parts.extend(nxt)
         return ["\n\n".join(parts)] if parts else [C.ASK.get(cur, "")]
 
-    if reply:
+    if reply and "?" not in reply and not re.search(r"\d|€|евро|eur|гарант|бесплатн|скидк", reply, re.I):
         l["miss"] = 0
         return [reply + back]
 
@@ -539,6 +585,7 @@ async def say(m, text, markup=None):
 
 
 async def send_all(m, texts, markup=None):
+    texts = [t for t in texts if t and str(t).strip()]
     for i, t in enumerate(texts):
         await say(m, t, markup if i == len(texts) - 1 else None)
         await asyncio.sleep(0.3)
@@ -582,7 +629,7 @@ async def save_photo(m, uid):
     return path
 
 
-@dp.message(CommandStart())
+@dp.message(CommandStart(), F.chat.type == "private")
 async def on_start(m: Message):
     l = db.get(m.from_user.id)
     db.log(m.from_user.id, "u", "/start")
@@ -649,7 +696,7 @@ async def on_card(m: Message):
     await m.answer(card(db.get(int(p[1]))))
 
 
-@dp.message(F.photo)
+@dp.message(F.photo, F.chat.type == "private")
 async def on_photo(m: Message):
     uid = m.from_user.id
     async with lock_for(uid):
@@ -664,6 +711,7 @@ async def on_photo(m: Message):
             try:
                 await bot.send_message(C.MANAGER_CHAT_ID or C.OWNER_ID,
                                        "Фото от " + (l.get("name") or str(uid)))
+                await m.forward(C.MANAGER_CHAT_ID or C.OWNER_ID)
             except Exception:
                 pass
             return
@@ -681,7 +729,7 @@ async def on_photo(m: Message):
         await do_handoff(m, l)
 
 
-@dp.message(F.contact)
+@dp.message(F.contact, F.chat.type == "private")
 async def on_contact(m: Message):
     uid = m.from_user.id
     async with lock_for(uid):
@@ -711,12 +759,55 @@ async def on_contact(m: Message):
         await send_all(m, texts)
 
 
-@dp.message(F.voice)
+@dp.message(F.document, F.chat.type == "private")
+async def on_document(m: Message):
+    uid = m.from_user.id
+    async with lock_for(uid):
+        if seen(uid, m.message_id):
+            return
+        mark(uid, m.message_id)
+        l = db.get(uid)
+        if human_on(l):
+            try:
+                await m.forward(C.MANAGER_CHAT_ID or C.OWNER_ID)
+            except Exception:
+                pass
+            return
+        doc = m.document
+        if (doc.file_size or 0) > 19 * 1024 * 1024:
+            await say(m, "Файл слишком большой — пришлите, пожалуйста, фото.")
+            return
+        try:
+            d = os.path.join(C.DATA_DIR, "files", str(uid))
+            os.makedirs(d, exist_ok=True)
+            ext = os.path.splitext(doc.file_name or "")[1].lower()
+            if ext not in (".pdf", ".jpg", ".jpeg", ".png", ".heic", ".webp"):
+                ext = ".bin"
+            path = os.path.join(d, str(int(time.time())) + "_" + str(m.message_id) + ext)
+            await bot.download(doc, destination=path)
+            db.files_add(uid, path, "doc")
+        except Exception as e:
+            logging.warning("document: %s", e)
+        if l["stage"] != "docs":
+            await say(m, "Файл получила.")
+            return
+        l["docs"] = (l["docs"] or 0) + 1
+        if l["docs"] < 3:
+            db.save(l)
+            await say(m, "Приняла, " + str(l["docs"]) + "/3. Ещё " + str(3 - l["docs"]) + ".")
+            return
+        l["stage"] = "done"
+        db.save(l)
+        await say(m, "Все три на месте. Передаю менеджеру на проверку — она напишет по договору и оплате.")
+        await do_handoff(m, l)
+
+
+@dp.message(F.voice, F.chat.type == "private")
 async def on_voice(m: Message):
     await say(m, C.TXT["voice"])
 
 
-@dp.message(F.text)
+@dp.message(F.text, F.chat.type == "private")
 async def on_text(m: Message):
     uid = m.from_user.id
     if seen(uid, m.message_id):
@@ -745,6 +836,17 @@ async def on_text(m: Message):
         if l.get("status") == "human":
             l["status"] = "bot"
             l["human_until"] = 0
+        if l["stage"] in ("handoff", "done"):
+            l["status"] = "human"
+            l["human_until"] = int(time.time()) + 24 * 3600
+            db.save(l)
+            try:
+                await bot.send_message(C.MANAGER_CHAT_ID or C.OWNER_ID,
+                                       "Клиент " + (l.get("name") or str(uid)) + " (" + str(uid) + "): " + m.text)
+            except Exception:
+                pass
+            await say(m, "Передала ваше сообщение менеджеру — она ответит здесь.")
+            return
         try:
             texts = await answer(l, m.text)
         except Exception:
@@ -760,6 +862,18 @@ async def on_text(m: Message):
             await do_handoff(m, l)
             return
         await send_all(m, texts, phone_kb if l["stage"] == "phone" else None)
+
+
+@dp.message(F.chat.type == "private")
+async def on_other(m: Message):
+    l = db.get(m.from_user.id)
+    if human_on(l):
+        try:
+            await m.forward(C.MANAGER_CHAT_ID or C.OWNER_ID)
+        except Exception:
+            pass
+        return
+    await say(m, "Я понимаю текст, фото и файлы. Напишите, пожалуйста, текстом.")
 
 
 @dp.errors()
