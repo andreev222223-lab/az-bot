@@ -10,13 +10,7 @@ from datetime import datetime, timezone
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import (
-    FileResponse,
-    HTMLResponse,
-    JSONResponse,
-    RedirectResponse,
-    Response,
-)
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 import config as C
@@ -35,7 +29,7 @@ ORDER = list(getattr(C, "ORDER", [
     "target", "geo", "confirm", "price", "ask",
     "commit", "phone", "docs", "done",
 ]))
-STATUSES = ["new", "active", "handoff", "done", "dead"]
+STATUSES = ["bot", "new", "active", "handoff", "done", "dead"]
 
 
 def _esc(x) -> str:
@@ -52,6 +46,11 @@ def _d(row) -> dict:
 def _ts(x) -> str:
     if not x:
         return ""
+    if isinstance(x, (int, float)):
+        try:
+            return datetime.fromtimestamp(x, timezone.utc).strftime("%d.%m %H:%M")
+        except Exception:
+            return str(x)
     s = str(x)
     return s[:16].replace("T", " ") if len(s) > 16 else s
 
@@ -72,8 +71,8 @@ def auth(request: Request, cred: HTTPBasicCredentials | None = Depends(security)
         _fail(ip)
         raise HTTPException(401, "нужен пароль", headers={"WWW-Authenticate": 'Basic realm="az-bot"'})
     user = getattr(C, "ADMIN_USER", "admin")
-    passwd = getattr(C, "ADMIN_PASS", "")
-    if not (secrets.compare_digest(cred.username, user) and secrets.compare_digest(cred.password, passwd)):
+    if not (secrets.compare_digest(cred.username, user)
+            and secrets.compare_digest(cred.password, getattr(C, "ADMIN_PASS", ""))):
         _fail(ip)
         raise HTTPException(401, "неверный пароль", headers={"WWW-Authenticate": 'Basic realm="az-bot"'})
     FAILS.pop(ip, None)
@@ -98,7 +97,7 @@ th{{color:#8b98a8;font-weight:600}}
 tr:hover td{{background:#131922}}
 a{{color:#6cb6ff}}
 .pill{{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11px;background:#1e2733;color:#a9b8c9}}
-.s-new{{background:#1d2b1f;color:#8fe0a1}}
+.s-bot,.s-new,.s-active{{background:#1d2b1f;color:#8fe0a1}}
 .s-handoff{{background:#2f2418;color:#f0b26b}}
 .s-done{{background:#17283a;color:#79c0ff}}
 .s-dead{{background:#2b1a1a;color:#e08a8a}}
@@ -130,58 +129,53 @@ def health():
 def index(_=Depends(auth)):
     with db.conn() as c:
         try:
-            rows = c.execute("SELECT * FROM leads ORDER BY updated DESC, id DESC LIMIT 300").fetchall()
+            rows = c.execute("SELECT * FROM leads ORDER BY updated DESC LIMIT 300").fetchall()
         except sqlite3.OperationalError:
-            rows = c.execute("SELECT * FROM leads ORDER BY id DESC LIMIT 300").fetchall()
+            rows = []
         leads = [_d(r) for r in rows]
-        total = c.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
         counts: dict = {}
         try:
-            for lid, n in c.execute("SELECT lead_id, COUNT(*) FROM messages GROUP BY lead_id"):
-                counts[lid] = n
+            for uid, n in c.execute("SELECT uid, COUNT(*) FROM log GROUP BY uid"):
+                counts[uid] = n
         except sqlite3.OperationalError:
             pass
 
     trs = []
     for d in leads:
-        lid = d.get("id")
-        st = (d.get("status") or "new").lower()
+        uid = d.get("uid")
+        st = (d.get("status") or "bot").lower()
         cls = f" s-{st}" if st in STATUSES else ""
-        who = d.get("name") or d.get("username") or d.get("tg_id") or "—"
+        who = d.get("name") or d.get("uname") or uid or "—"
         geo = " / ".join(x for x in [d.get("country"), d.get("geo")] if x)
         trs.append(
-            f"<tr><td><a href=\"/lead/{_esc(lid)}\">#{_esc(lid)}</a></td>"
+            f"<tr><td><a href=\"/lead/{_esc(uid)}\">{_esc(uid)}</a></td>"
             f"<td>{_esc(who)}</td>"
             f"<td>{_esc(d.get('phone') or '')}</td>"
             f"<td>{_esc(geo)}</td>"
             f"<td>{_esc(d.get('stage') or '')}</td>"
             f"<td><span class=\"pill{cls}\">{_esc(st)}</span></td>"
-            f"<td>{_esc(counts.get(lid, 0))}</td>"
+            f"<td>{_esc(counts.get(uid, 0))}</td>"
             f"<td class=\"meta\">{_esc(_ts(d.get('updated') or d.get('created')))}</td></tr>"
         )
 
     body = (
-        f"<div class=\"grid\"><div class=\"stat\"><b>{total}</b><span>всего лидов</span></div>"
-        f"<div class=\"stat\"><b>{len(leads)}</b><span>в выборке</span></div></div>"
-        "<table><thead><tr><th>id</th><th>кто</th><th>телефон</th><th>страна</th>"
+        f"<div class=\"grid\"><div class=\"stat\"><b>{len(leads)}</b><span>лидов в выборке</span></div>"
+        f"<div class=\"stat\"><b>{sum(counts.values())}</b><span>реплик всего</span></div></div>"
+        "<table><thead><tr><th>uid</th><th>кто</th><th>телефон</th><th>страна</th>"
         "<th>шаг</th><th>статус</th><th>реплик</th><th>обновлён</th></tr></thead><tbody>"
         + ("".join(trs) or "<tr><td colspan=\"8\" class=\"meta\">пусто</td></tr>")
         + "</tbody></table>"
     )
-    return page("лиды", body, f"всего {total}")
+    return page("лиды", body, f"выборка {len(leads)}")
 
 
 @app.get("/stats", response_class=HTMLResponse)
 def stats(_=Depends(auth)):
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     with db.conn() as c:
         by_stage = {k: 0 for k in ORDER}
         try:
             for stage, n in c.execute("SELECT stage, COUNT(*) FROM leads GROUP BY stage"):
-                if stage in by_stage:
-                    by_stage[stage] = n
-                else:
-                    by_stage[stage or "—"] = n
+                by_stage[stage or "—"] = n
         except sqlite3.OperationalError:
             pass
         by_status = {}
@@ -191,14 +185,13 @@ def stats(_=Depends(auth)):
         except sqlite3.OperationalError:
             pass
         try:
-            today_n = c.execute("SELECT COUNT(*) FROM leads WHERE substr(created,1,10)=?", (today,)).fetchone()[0]
-        except sqlite3.OperationalError:
-            today_n = 0
-        try:
-            msgs_n = c.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+            msgs_n = c.execute("SELECT COUNT(*) FROM log").fetchone()[0]
         except sqlite3.OperationalError:
             msgs_n = 0
-        total = c.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
+        try:
+            total = c.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
+        except sqlite3.OperationalError:
+            total = 0
 
     peak = max(list(by_stage.values()) + [1])
     bars = "".join(
@@ -206,13 +199,24 @@ def stats(_=Depends(auth)):
         f"<td style=\"width:60%\"><div class=\"bar\" style=\"width:{int(100 * by_stage.get(k, 0) / peak)}%\"></div></td></tr>"
         for k in list(by_stage)
     )
-    st_rows = "".join(
-        f"<tr><td>{_esc(k)}</td><td>{_esc(v)}</td></tr>" for k, v in sorted(by_status.items())
-    )
+    st_rows = "".join(f"<tr><td>{_esc(k)}</td><td>{_esc(v)}</td></tr>" for k, v in sorted(by_status.items()))
+
+    try:
+        import ai
+        st_ai = ai.state()
+        ai_card = (
+            f"<div class=\"card\"><h3>AI</h3><p>{'работает' if st_ai['ok'] else 'выключен'}"
+            f" · ошибок подряд: {st_ai['hits']}"
+            + (f" · до включения {st_ai['left']} с" if st_ai["left"] else "")
+            + "</p></div>"
+        )
+    except Exception:
+        ai_card = ""
+
     body = (
         f"<div class=\"grid\"><div class=\"stat\"><b>{total}</b><span>лидов</span></div>"
-        f"<div class=\"stat\"><b>{today_n}</b><span>за сегодня</span></div>"
         f"<div class=\"stat\"><b>{msgs_n}</b><span>реплик всего</span></div></div>"
+        f"{ai_card}"
         f"<div class=\"card\"><h3>воронка по шагам</h3><table>{bars}</table></div>"
         f"<div class=\"card\"><h3>статусы</h3><table>{st_rows or '<tr><td>пусто</td></tr>'}</table></div>"
     )
@@ -223,7 +227,7 @@ def stats(_=Depends(auth)):
 def export_csv(_=Depends(auth)):
     with db.conn() as c:
         try:
-            rows = [_d(r) for r in c.execute("SELECT * FROM leads ORDER BY id")]
+            rows = [_d(r) for r in c.execute("SELECT * FROM leads ORDER BY uid")]
         except sqlite3.OperationalError:
             rows = []
     cols: list[str] = []
@@ -232,20 +236,17 @@ def export_csv(_=Depends(auth)):
             if k not in cols:
                 cols.append(k)
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=cols or ["id"], extrasaction="ignore")
+    w = csv.DictWriter(buf, fieldnames=cols or ["uid"], extrasaction="ignore")
     w.writeheader()
     for r in rows:
         w.writerow(r)
     name = f"leads-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M')}.csv"
-    return Response(
-        buf.getvalue(),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{name}"'},
-    )
+    return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 def _backup_dir() -> str:
-    return getattr(C, "BACKUP_DIR", None) or os.path.join(os.path.dirname(getattr(C, "DB_PATH", ".")), "backup")
+    return getattr(C, "BACKUP_DIR", None) or os.path.join(os.path.dirname(getattr(C, "DB_PATH", ".")), "backups")
 
 
 def _latest_backup() -> str | None:
@@ -264,12 +265,8 @@ def backup(_=Depends(auth)):
         return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, status_code=500)
     latest = path if path and os.path.exists(str(path)) else _latest_backup()
     size = os.path.getsize(latest) if latest else 0
-    return JSONResponse({
-        "ok": bool(latest),
-        "file": os.path.basename(latest) if latest else None,
-        "bytes": size,
-        "url": "/backup/download",
-    })
+    return JSONResponse({"ok": bool(latest), "file": os.path.basename(latest) if latest else None,
+                         "bytes": size, "url": "/backup/download"})
 
 
 @app.get("/backup/download")
@@ -280,45 +277,45 @@ def backup_download(_=Depends(auth)):
     return FileResponse(latest, filename=os.path.basename(latest), media_type="application/octet-stream")
 
 
-@app.get("/lead/{lid}", response_class=HTMLResponse)
-def lead(lid: int, _=Depends(auth)):
+@app.get("/lead/{uid}", response_class=HTMLResponse)
+def lead(uid: int, _=Depends(auth)):
     with db.conn() as c:
-        row = c.execute("SELECT * FROM leads WHERE id=?", (lid,)).fetchone()
+        row = c.execute("SELECT * FROM leads WHERE uid=?", (uid,)).fetchone()
         if not row:
             raise HTTPException(404, "нет такого лида")
         d = _d(row)
         try:
-            msgs = [_d(r) for r in c.execute("SELECT * FROM messages WHERE lead_id=? ORDER BY id", (lid,))]
+            msgs = [_d(r) for r in c.execute("SELECT * FROM log WHERE uid=? ORDER BY id", (uid,))]
         except sqlite3.OperationalError:
             msgs = []
 
     fields = "".join(
         f"<div><span class=\"k\">{_esc(k)}</span>{_esc(v)}</div>"
         for k, v in d.items()
-        if k not in ("id",) and v not in (None, "")
+        if k != "uid" and v not in (None, "")
     )
     lines = []
     for m in msgs:
-        role = (m.get("role") or "").lower()
-        cls = "u" if role == "user" else "b"
-        who = "клиент" if role == "user" else "бот"
-        lines.append(f"<div class=\"{cls}\"><span class=\"meta\">{_esc(who)} · {_esc(_ts(m.get('ts') or m.get('created')))}</span><br>{_esc(m.get('text'))}</div>")
+        who = (m.get("who") or "").lower()
+        cls = "u" if who in ("u", "user") else "b"
+        label = "клиент" if cls == "u" else "бот"
+        lines.append(f"<div class=\"{cls}\"><span class=\"meta\">{_esc(label)} · {_esc(_ts(m.get('ts')))}</span><br>{_esc(m.get('txt'))}</div>")
     transcript = "<hr>".join(lines) or "<span class=\"meta\">реплик нет</span>"
 
-    rev = REVIEWS.get(lid)
+    rev = REVIEWS.get(uid)
     rev_html = (
-        f"<div class=\"card\"><h3>разбор AI</h3><div class=\"meta\">{_esc(_ts(datetime.fromtimestamp(rev[0], timezone.utc).isoformat()))}</div><pre>{_esc(rev[1])}</pre></div>"
+        f"<div class=\"card\"><h3>разбор AI</h3><div class=\"meta\">{_esc(_ts(rev[0]))}</div><pre>{_esc(rev[1])}</pre></div>"
         if rev else ""
     )
 
     body = (
         f"<p><a class=\"btn alt\" href=\"/\">← к списку</a> "
-        f"<a class=\"btn\" href=\"/lead/{lid}/ai\">разобрать через AI</a></p>"
-        f"<div class=\"card\"><h3>карточка #{lid}</h3>{fields}</div>"
+        f"<a class=\"btn\" href=\"/lead/{uid}/ai\">разобрать через AI</a></p>"
+        f"<div class=\"card\"><h3>карточка {uid}</h3>{fields}</div>"
         f"{rev_html}"
         f"<div class=\"card\"><h3>диалог</h3>{transcript}</div>"
     )
-    return page(f"лид #{lid}", body, d.get("status") or "")
+    return page(f"лид {uid}", body, d.get("status") or "")
 
 
 async def _ai_review(text: str) -> str:
@@ -332,52 +329,47 @@ async def _ai_review(text: str) -> str:
         "temperature": 0.3,
         "max_tokens": 700,
         "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Ты аналитик продаж водительских прав ЕС. По транскрипту диалога бота-онбордера "
-                    "дай короткий разбор на русском, строго по пунктам:\n"
-                    "1. Готовность лида (1-10) и почему.\n"
-                    "2. Что упустил бот: вопросы без ответа, возражения без отработки.\n"
-                    "3. Возражения клиента дословно.\n"
-                    "4. Риск потерять лида: низкий/средний/высокий + причина.\n"
-                    "5. Конкретный следующий шаг менеджера.\n"
-                    "Без воды, максимум 180 слов."
-                ),
-            },
+            {"role": "system", "content": (
+                "Ты аналитик продаж водительских прав ЕС. По транскрипту диалога бота-онбордера "
+                "дай короткий разбор на русском, строго по пунктам:\n"
+                "1. Готовность лида (1-10) и почему.\n"
+                "2. Что упустил бот: вопросы без ответа, возражения без отработки.\n"
+                "3. Возражения клиента дословно.\n"
+                "4. Риск потерять лида: низкий/средний/высокий + причина.\n"
+                "5. Конкретный следующий шаг менеджера.\n"
+                "Без воды, максимум 180 слов."
+            )},
             {"role": "user", "content": text[-9000:]},
         ],
     }
     async with httpx.AsyncClient(timeout=60) as cl:
-        r = await cl.post(
-            f"{base}/chat/completions",
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            json=payload,
-        )
+        r = await cl.post(f"{base}/chat/completions",
+                          headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                          json=payload)
         r.raise_for_status()
         data = r.json()
     return (data["choices"][0]["message"]["content"] or "").strip() or "модель вернула пустой ответ"
 
 
-@app.get("/lead/{lid}/ai")
-async def lead_ai(lid: int, _=Depends(auth)):
+@app.get("/lead/{uid}/ai")
+async def lead_ai(uid: int, _=Depends(auth)):
     with db.conn() as c:
-        row = c.execute("SELECT * FROM leads WHERE id=?", (lid,)).fetchone()
+        row = c.execute("SELECT * FROM leads WHERE uid=?", (uid,)).fetchone()
         if not row:
             raise HTTPException(404, "нет такого лида")
         try:
-            msgs = [_d(r) for r in c.execute("SELECT role, text FROM messages WHERE lead_id=? ORDER BY id", (lid,))]
+            msgs = [_d(r) for r in c.execute("SELECT who, txt FROM log WHERE uid=? ORDER BY id", (uid,))]
         except sqlite3.OperationalError:
             msgs = []
     if not msgs:
-        REVIEWS[lid] = (time.time(), "Реплик в диалоге нет — разбирать нечего.")
-        return RedirectResponse(f"/lead/{lid}", status_code=303)
-    text = "\n".join(f"{'Клиент' if (m.get('role') or '') == 'user' else 'Бот'}: {m.get('text') or ''}" for m in msgs)
+        REVIEWS[uid] = (time.time(), "Реплик в диалоге нет — разбирать нечего.")
+        return RedirectResponse(f"/lead/{uid}", status_code=303)
+    text = "\n".join(f"{'Клиент' if (m.get('who') or '') in ('u', 'user') else 'Бот'}: {m.get('txt') or ''}" for m in msgs)
     try:
         out = await _ai_review(text)
     except httpx.HTTPStatusError as e:
         out = f"Venice ответила {e.response.status_code}: {e.response.text[:300]}"
     except Exception as e:
         out = f"ошибка запроса: {type(e).__name__}: {e}"
-    REVIEWS[lid] = (time.time(), out)
-    return RedirectResponse(f"/lead/{lid}", status_code=303)
+    REVIEWS[uid] = (time.time(), out)
+    return RedirectResponse(f"/lead/{uid}", status_code=303)
