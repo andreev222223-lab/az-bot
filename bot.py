@@ -94,6 +94,32 @@ RATE, FLOOD_SAID = {}, {}
 ACK = {"country": "Записала.", "basis": "Поняла.", "has": "Приняла.",
        "age": "Приняла.", "exp": "Поняла.", "target": "Записала.",
        "geo": "Записала.", "phone": "Записала номер."}
+
+LOCKS = {}
+SEEN = {}
+SEEN_TTL = 600
+
+
+def lock_for(uid):
+    lk = LOCKS.get(uid)
+    if lk is None:
+        lk = asyncio.Lock()
+        LOCKS[uid] = lk
+    return lk
+
+
+def seen(uid, mid):
+    return mid in (SEEN.get(uid) or {})
+
+
+def mark(uid, mid):
+    now = time.time()
+    box = SEEN.setdefault(uid, {})
+    if len(box) > 60:
+        for k in [k for k, v in box.items() if now - v > SEEN_TTL]:
+            box.pop(k, None)
+    box[mid] = now
+  
 WARN21 = "Учтите: на C и D берут с 21. Можно сначала B, потом профессиональную — так быстрее."
 HARD_INTENT = {"price", "scam", "refund", "registry", "exchange", "noexam", "reqs",
                "guarantee", "paystage", "terms", "friend", "referral", "pause"}
@@ -636,32 +662,33 @@ async def on_voice(m: Message):
 
 @dp.message(F.text)
 async def on_text(m: Message):
-    txt = norm(m.text)
-    r = rl(m.from_user.id)
+    uid = m.from_user.id
+    if seen(uid, m.message_id):
+        return
+    r = rl(uid)
     if r == "flood":
-        if time.time() - FLOOD_SAID.get(m.from_user.id, 0) > 45:
-            FLOOD_SAID[m.from_user.id] = time.time()
-            await m.answer(C.TXT["flood"])
+        if time.time() - FLOOD_SAID.get(uid, 0) > 45:
+            FLOOD_SAID[uid] = time.time()
+            await m.answer("Не успеваю — давайте по одному сообщению.")
         return
-    if r == "gap":
-        await asyncio.sleep(0.3)
-    l = db.get(m.from_user.id)
-    st0 = l["stage"]
-    t0 = time.time()
-    l["name"] = m.from_user.full_name
-    l["uname"] = ("@" + m.from_user.username) if m.from_user.username else None
-    db.log(m.from_user.id, "u", m.text)
-    texts = await answer(l, txt)
-    logging.info("turn uid=%s %s->%s ms=%d out=%d", m.from_user.id, st0, l["stage"],
-                 int((time.time() - t0) * 1000), len(texts))
-    db.rescore(l)
-    db.save(l)
-    db.touch_stage(m.from_user.id, l["stage"])
-    if texts == ["__handoff__"]:
-        await do_handoff(m, l)
-        return
-    markup = phone_kb if l["stage"] == "phone" else ReplyKeyboardRemove()
-    await send_all(m, texts, markup)
+    async with lock_for(uid):
+        if seen(uid, m.message_id):
+            return
+        mark(uid, m.message_id)
+        l = db.get(uid)
+        l["name"] = m.from_user.full_name
+        l["uname"] = ("@" + m.from_user.username) if m.from_user.username else None
+        db.log(uid, "u", m.text)
+        try:
+            texts = await answer(l, m.text)
+        except Exception:
+            logging.exception("answer failed uid=%s", uid)
+            texts = ["Секунду, уточню и вернусь."]
+        db.save(l)
+        if texts == ["__handoff__"]:
+            await do_handoff(m, l)
+            return
+        await send_all(m, texts)
 
 @dp.errors()
 async def on_error(event: ErrorEvent):
