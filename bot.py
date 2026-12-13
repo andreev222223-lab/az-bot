@@ -258,7 +258,8 @@ def confirm_text(l):
 def price_text(l):
     c = l["geo"] or l["country"]
     p = C.PRICE.get(c, C.PRICE["OTHER"])
-    s = ("По оформлению через " + lbl("geo", c) + ": " + p +
+    name = lbl("geo", c) if l["geo"] else lbl("country", c)
+    s = ("По оформлению (" + name + "): " + p +
          " €. Это полная сумма под ключ — школа, экзамен, оформление, доставка. "
          "Больше ничего не доплачиваете.")
     if prof(l):
@@ -359,6 +360,11 @@ async def answer(l, t):
     if hit:
         return [hit]
     if PRICEQ.search(low) and not l["price_sent"] and l["stage"] not in ("ask", "confirm", "docs", "done"):
+        before = {k: l[k] for k in FIELDS}
+        parse(l, t)
+        if {k: l[k] for k in FIELDS} != before:
+            l["miss"] = 0
+            return ["Коротко: " + price_text(l) + "\n\n" + advance(l)[0]]
         return ["Коротко: " + price_text(l) + "\n\nВернёмся к шагу — " + C.ASK.get(l["stage"], "")]
     if METAQ.search(low) and l["stage"] != "confirm":
         return [C.META.get(l["stage"], "Уточню у менеджера.")]
