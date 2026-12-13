@@ -468,7 +468,14 @@ async def answer(l, t):
 
     if question:
         ans = ""
-        if topic and topic in C.TXT:
+        if topic == "price":
+            if l["geo"]:
+                l["price_sent"] = 1
+                ans = price_text(l)
+            else:
+                ans = ("Цена зависит от страны оформления — назову точно, "
+                       "как только определимся.")
+        elif topic and topic in C.TXT:
             ans = C.TXT[topic]
         else:
             kb = db.kb_find(question) or db.kb_find(low)
