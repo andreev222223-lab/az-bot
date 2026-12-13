@@ -470,7 +470,7 @@ async def answer(l, t):
             return [C.META.get(cur, "Уточню у менеджера.") + back]
 
     if hit:
-        parts = [x for x in (warn, C.ACK.get(cur, "")) if x]
+        parts = [x for x in (warn, ACK.get(cur, "")) if x] 
         if nxt:
             parts.extend(nxt)
         return ["\n\n".join(parts)] if parts else [C.ASK.get(cur, "")]
