@@ -50,7 +50,7 @@ CATDESC = [("CE", re.compile(r"с прицепом|еврофур|фур[аы] �
            ("D", re.compile(r"автобус|пассажирск|(^|[\s,.])(д|d)(?![а-яёa-z])", re.I)),
            ("C", re.compile(r"грузов|фур[аы]|грузовик|цэ|(^|[\s,.])(ц|c)(?![а-яё])", re.I)),
            ("A", re.compile(r"мото|байк|(^|[\s,.])(а|a)(?![а-яёa-z])", re.I)),
-           ("B", re.compile(r"легков|бэ|(^|[\s,.])(б|b)(?![а-яёa-z])", re.I))]
+           ("B", re.compile(r"легков|бэ|(^|[\s,.])[вb](?![а-яёa-z])", re.I))]
 GEOP = [("LT", re.compile(r"литв|вильнюс|каунас|regitra|регитр", re.I)),
         ("RO", re.compile(r"румын|бухарест", re.I)),
         ("PL", re.compile(r"польш|варшав", re.I)),
@@ -78,7 +78,7 @@ PRICEQ = re.compile(r"стои|цена|цен[аыу]|сколько сто|п�
 TERMS = re.compile(r"сколько дней|сколько по времени|как долго|сроки|срок|когда буду|за сколько сдела", re.I)
 METAQ = re.compile(r"это как|как это|не понял|что делать|объясни|что нужно|что от меня|что ввести|что писать|не понятно|непонятно", re.I)
 DUNNO = re.compile(r"не знаю|не уверен|не помню|хз", re.I)
-READY = re.compile(r"готов|давайте|поехали|оформля|начина|да, готов", re.I)
+READY = re.compile(r"готов|давайте|поехали|оформля|начина", re.I)
 YES = re.compile(r"^\s*(да|ага|верно|всё верно|все верно|подтверждаю|ок|окей)\b", re.I)
 NOPE = re.compile(r"^\s*(нет|неа|не верно|неверно|не так)\b", re.I)
 GREET = re.compile(r"^\s*(привет|здравствуй|здорово|добрый|хай|доброе|вітаю|привіт)", re.I)
@@ -179,9 +179,12 @@ def parse(l, t):
         if m:
             l["age"] = int(m.group(2))
     if prof(l) and (l["exp"] is None or ov):
-        m = re.search(r"(\d{1,2})\s*(год|года|лет)", t, re.I)
-        if m:
-            l["exp"] = int(m.group(1))
+        if re.search(r"стаж\w*\s+нет|нет стаж|без стаж|не вожу|не водил", t, re.I):
+            l["exp"] = 0
+        else:
+            m = re.search(r"(\d{1,2})\s*(год|года|лет)", t, re.I)
+            if m:
+                l["exp"] = int(m.group(1))
     if (not l["target"] or ov) and re.search(r"германи|берлин|de(?![a-z])", t, re.I):
         l["target"] = "DE"
     if not l["geo"] or ov:
@@ -318,10 +321,6 @@ async def answer(l, t):
         return [C.META.get(l["stage"], "Уточню у менеджера.")]
     if DUNNO.search(low):
         return ["Ничего, подскажу. " + C.META.get(l["stage"], C.ASK.get(l["stage"], ""))]
-    if l["stage"] == "exp" and re.search(r"стаж\w*\s+нет|нет стаж|без стаж|не вожу|не водил", low):
-        l["exp"] = 0
-        l["miss"] = 0
-        return [ACK["exp"]] + advance(l)
 
     if l["stage"] == "confirm":
         if NOPE.search(low) or re.search(r"не верно|исправ", low):
@@ -332,7 +331,8 @@ async def answer(l, t):
             l["price_sent"] = 1
             l["stage"] = "ask"
             return [price_text(l), C.ASK["ask"]]
-   if l["stage"] == "ask" and (READY.search(low) or YES.search(low)) and not PRICEQ.search(low):
+
+    if l["stage"] == "ask" and (READY.search(low) or YES.search(low)) and not PRICEQ.search(low):
         l["stage"] = "phone"
         return ["Отлично. " + C.ASK["phone"]]
 
@@ -342,9 +342,6 @@ async def answer(l, t):
             return ["Приняла, " + str(l["docs"]) + "/3. Ещё " + str(3 - l["docs"]) + "."]
         l["stage"] = "done"
         return ["Все три на месте. Передаю менеджеру на проверку — она напишет по договору и оплате."]
-
-    if l["stage"] == "price" and re.fullmatch(r"\s*\d{3,5}\s*", low):
-        return ["Да, " + low.strip() + " — это полная сумма, больше ничего."]
 
     cur = l["stage"]
     before = {k: l[k] for k in FIELDS}
@@ -384,7 +381,7 @@ async def answer(l, t):
             if it and it in HARD_INTENT and it in C.TXT:
                 tail = ("\n\n" + C.ASK[l["stage"]]) if l["stage"] in ONB else ""
                 return [C.TXT[it] + tail]
-           if it == "docs" and not hit:
+            if it == "docs" and not hit:
                 tail = ("\n\n" + C.ASK[l["stage"]]) if l["stage"] in ONB else ""
                 return [C.TXT["docs"] + tail]
             if hit:
