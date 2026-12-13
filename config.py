@@ -23,24 +23,6 @@ BACKUP_DIR = os.path.join(DATA_DIR, "backups")
 ORDER = ["country", "basis", "has", "cats", "age", "exp", "target", "geo",
          "confirm", "price", "ask", "commit", "phone", "docs", "done"]
 
-STAGE_TITLES = {
-    "country": "Країна",
-    "basis": "Підстава",
-    "has": "Чи є права",
-    "cats": "Категорії",
-    "age": "Вік",
-    "exp": "Стаж",
-    "target": "Мета",
-    "geo": "Місто",
-    "confirm": "Підтвердження",
-    "price": "Ціна",
-    "ask": "Питання",
-    "commit": "Готовий купити",
-    "phone": "Телефон",
-    "docs": "Документи",
-    "done": "Готово",
-}
-
 # Пустая строка = цену называет менеджер, шаблон без «€».
 PRICE = {"DE": "2650", "BE": "2650", "NL": "2650",
          "PL": "900–1100", "LT": "2300", "RO": "2000",
