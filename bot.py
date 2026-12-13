@@ -108,7 +108,7 @@ ASK_LIC = "Какой страны у вас права сейчас — укр�
 if "lic" not in C.ASK:
     C.ASK["lic"] = ASK_LIC
 
-ENUM_COUNTRY = {"PL", "DE", "LT", "RO", "MD", "UA", "BY", "KZ", "RU", "OTHER"}
+ENUM_COUNTRY = {"PL", "DE", "LT", "RO", "MD", "UA", "BY", "KZ", "RU", "BE", "NL", "OTHER"}
 ENUM_BASIS = {"vng", "pobyt", "cit", "par", "rez", "other"}
 ENUM_CATS = {"A", "B", "C", "D", "CE", "B,C"}
 ENUM_GEO = {"PL", "LT", "RO", "DE"}
@@ -348,8 +348,14 @@ def confirm_text(l):
 
 def price_text(l):
     c = l["geo"] or l["country"]
-    p = C.PRICE.get(c, C.PRICE["OTHER"])
+    p = str(C.PRICE.get(c, C.PRICE.get("OTHER", "")) or "").strip()
     name = lbl("geo", c) if l["geo"] else lbl("country", c)
+    if not p:   # в config пустая строка = цену называет менеджер
+        s = ("Стоимость для вашего варианта (" + name + ") точно назовёт менеджер — "
+             "она зависит от деталей оформления.")
+        if prof(l):
+            s += " Профессиональная категория считается отдельно, от 6500 € по Германии."
+        return s
     s = ("По оформлению (" + name + "): " + p +
          " €. Это полная сумма под ключ — школа, экзамен, оформление, доставка. "
          "Больше ничего не доплачиваете.")
@@ -401,8 +407,10 @@ def step_regex(cur, t):
         for v, rx in COUNTRY:
             if v in GEO_OK and re.search(rx, t, re.I):
                 return v
+    if cur in ("country", "lic") and re.search(r"^\s*друг(ая|ой|ие)", t, re.I):
+        return "OTHER"
     if cur == "country":
-        for v, rx in COUNTRY:
+        for v, rx in COUNTRY + [(c, r.pattern) for c, r in TARGET_EXTRA if c in ("BE", "NL")]:
             if re.search(rx, t, re.I):
                 return v
     if cur == "target":
@@ -425,7 +433,7 @@ def step_regex(cur, t):
                 return v
     short = len(t.split()) <= 3
     if cur == "has" and short:
-        if re.match(r"^\s*(нет|неа|нема|не[тм]у)\b", t, re.I) or NO_LIC.search(t):
+        if re.match(r"^\s*(нет|неа|нема|не[тм]у|пока нет|только собира|собира)", t, re.I) or NO_LIC.search(t):
             return 0
         if re.match(r"^\s*(да|есть|имеются|є)\b", t, re.I) or YES_LIC.search(t):
             return 1
@@ -602,8 +610,7 @@ async def answer(l, t):
             if not l.get("phone"):
                 # номер не дали в начале — просим сейчас, документы после номера
                 l["stage"] = "phone"
-                parts.append("Оставьте, пожалуйста, номер телефона — менеджер свяжется по договору. "
-                             "Можно кнопкой ниже 👇")
+                parts.append(C.ASK.get("phone") or "Оставьте номер кнопкой ниже — менеджер свяжется.")
                 return ["\n\n".join(parts)]
             parts.append(docs)
             return ["\n\n".join(parts)]
@@ -681,7 +688,7 @@ async def answer(l, t):
         l["stage"] = "handoff"
         return ["__handoff__"]
     m0 = C.META.get(cur, "")
-    return [(m0 + back) if m0 else (back.strip() or C.ASK.get(cur, ""))]
+    return [m0 if m0 else (back.strip() or C.ASK.get(cur, ""))]
 
 
 def card(l):
@@ -702,6 +709,20 @@ dp = Dispatcher()
 phone_kb = ReplyKeyboardMarkup(
     keyboard=[[KeyboardButton(text="Отправить номер", request_contact=True)]],
     resize_keyboard=True, one_time_keyboard=True)
+
+DEFAULT_OPT = {"lic": [["Украина", "Польша", "Германия"], ["Молдова", "Литва"], ["Другая страна"]]}
+
+
+def kb_for(stage):
+    """Кнопки-подсказки для текущего шага из C.OPT (клиент может и написать текстом)."""
+    if stage == "phone":
+        return phone_kb
+    rows = (getattr(C, "OPT", None) or {}).get(stage) or DEFAULT_OPT.get(stage)
+    if not rows:
+        return ReplyKeyboardRemove()
+    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=str(x)) for x in row] for row in rows],
+                               resize_keyboard=True, one_time_keyboard=True)
+
 
 hello_kb = ReplyKeyboardMarkup(
     keyboard=[[KeyboardButton(text="📱 Поделиться номером", request_contact=True)]],
@@ -799,7 +820,7 @@ async def on_start(m: Message):
         await say(m, HELLO_TEXT, hello_kb)
         return
     await say(m, "Здравствуйте! Продолжим с того места, где остановились.")
-    await say(m, C.ASK.get(l["stage"], C.ASK["country"]))
+    await say(m, C.ASK.get(l["stage"], C.ASK["country"]), kb_for(l["stage"]))
 
 
 @dp.message(Command("ai"))
@@ -912,7 +933,7 @@ async def on_contact(m: Message):
             db.save(l)
             db.rescore(l)
             await say(m, "Спасибо, записала номер 🙌\n\nТеперь пара вопросов. " + C.ASK["country"],
-                      ReplyKeyboardRemove())
+                      kb_for("country"))
             return
         if l["stage"] != "phone":
             if not l.get("phone"):
@@ -927,7 +948,7 @@ async def on_contact(m: Message):
         await say(m, "Записала номер.", ReplyKeyboardRemove())
         texts = advance(l)
         db.save(l)
-        await send_all(m, texts)
+        await send_all(m, texts, kb_for(l["stage"]))
 
 
 @dp.message(F.document, F.chat.type == "private")
@@ -1033,7 +1054,7 @@ async def on_text(m: Message):
         if texts == ["__handoff__"]:
             await do_handoff(m, l)
             return
-        kb = phone_kb if l["stage"] == "phone" else (ReplyKeyboardRemove() if was_hello else None)
+        kb = kb_for(l["stage"])
         await send_all(m, texts, kb)
 
 
