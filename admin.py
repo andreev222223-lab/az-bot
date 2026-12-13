@@ -108,11 +108,10 @@ def health():
 
 @app.get("/", response_class=HTMLResponse)
 def index(_=Depends(auth)):
-    with db.conn() as_ = db.conn():
-        rows = db.conn().execute("SELECT * FROM leads ORDER BY updated DESC LIMIT 300").fetchall()
-        leads = [_d(r) for r in rows]
-        counts = {r[0]: r[1] for r in db.conn().execute("SELECT uid, COUNT(*) FROM log GROUP BY uid")}
-    trs = []
+    c = db.conn()
+    rows = c.execute("SELECT * FROM leads ORDER BY updated DESC LIMIT 300").fetchall()
+    leads = [_d(r) for r in rows]
+    counts = {r[0]: r[1] for r in c.execute("SELECT uid, COUNT(*) FROM log GROUP BY uid")}
     for d in leads:
         uid = d.get("uid")
         st = (d.get("status") or "bot").lower()
