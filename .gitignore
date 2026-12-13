@@ -1,0 +1,55 @@
+# --- база и её производные ---
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+/data/
+/backup/
+backup/
+
+# --- окружение ---
+.env
+.env.*
+!.env.example
+
+# --- python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# --- виртуальные окружения ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- тесты и кэш ---
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- логи ---
+*.log
+logs/
+
+# --- редакторы и ОС ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- railway ---
+.railway/
