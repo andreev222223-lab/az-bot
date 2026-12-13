@@ -101,7 +101,8 @@ def _ctx(lead):
     return "Этап: " + str(lead["stage"]) + ". Известно: " + (known or "ничего")
 
 
-async def turn(text, lead, found, question, facts, hist=None):
+async def turn(text, lead, found, question, facts, hist=None, empties=None):
+    empty_line = ("\nПустые поля для перехода: " + ", ".join(empties)) if empties else ""
     prompt = (
         "Схема: country (PL|DE|LT|RO|MD|UA|BY|KZ|RU|OTHER), basis (vng|pobyt|cit|par|rez|other), "
         "has (0|1), cats (A|B|C|D|CE|B,C), age (число), exp (число лет), geo (PL|LT|RO|DE), "
@@ -110,12 +111,14 @@ async def turn(text, lead, found, question, facts, hist=None):
         + _ctx(lead)
         + "\nКод уже распознал: " + (json.dumps(found, ensure_ascii=False) if found else "нет")
         + "\nСледующий вопрос: " + (question or "нет")
+        + empty_line
         + ("\nФакты, приводи дословно: " + facts if facts else "")
         + "\nСообщение клиента: " + text + "\n"
         "reply — подводка 1–2 фразы, женские формы, без вопроса в конце, без «предоплаты», "
         "новых цифр не выдумывать. Если сказать нечего — пустая строка.\n"
+        "next — одно поле из списка пустых, если по смыслу пора его спросить, иначе null.\n"
         "{\"country\":null,\"basis\":null,\"has\":null,\"cats\":null,\"age\":null,\"exp\":null,"
-        "\"geo\":null,\"phone\":null,\"intent\":\"none\",\"conf\":0,\"reply\":\"\"}"
+        "\"geo\":null,\"phone\":null,\"intent\":\"none\",\"conf\":0,\"reply\":\"\",\"next\":null}"
     )
     try:
         raw = await _post(prompt, 0.4, hist)
