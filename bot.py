@@ -8,6 +8,7 @@ from PIL import Image
 
 import config as C
 import db
+import ai
 
 logging.basicConfig(level=logging.INFO)
 
@@ -86,6 +87,10 @@ RESTART = re.compile(r"заново|с начала|сброс|другой кл
 
 FIELDS = ("country", "basis", "has", "cats", "age", "exp", "target", "geo", "phone")
 RATE, FLOOD_SAID = {}, {}
+ACK = {"country": "Записала.", "basis": "Поняла.", "has": "Приняла.",
+       "age": "Приняла.", "exp": "Поняла.", "target": "Записала.",
+       "geo": "Записала.", "phone": "Записала номер."}
+WARN21 = "Учтите: на C и D берут с 21. Можно сначала B, потом профессиональную — так быстрее."
 
 def rl(uid):
     now = time.time()
@@ -231,7 +236,7 @@ def stage_hit(l, t):
         return any(rx.search(t) for _, rx in GEOP)
     return False
 
-def answer(l, t):
+async def answer(l, t):
     low = t.lower().strip()
     if l.get("status") == "human":
         return []
@@ -301,32 +306,62 @@ def answer(l, t):
     if l["stage"] == "price" and re.fullmatch(r"\s*\d{3,5}\s*", low):
         return ["Да, " + low.strip() + " — это полная сумма, больше ничего."]
 
+    cur = l["stage"]
     before = {k: l[k] for k in FIELDS}
     parse(l, t)
-    if {k: l[k] for k in FIELDS} != before or stage_hit(l, t) or l["stage"] in ("price", "docs", "done"):
+    found = {k: l[k] for k in FIELDS if l[k] != before[k]}
+    hit = bool(found) or stage_hit(l, t)
+
+    if cur == "confirm" and hit:
+        return [confirm_text(l)]
+    if cur in ("price", "docs", "done") and hit:
+        return ["Приняла."]
+
+    q = None
+    if hit:
         l["miss"] = 0
-        if l["stage"] == "confirm":
-            return [confirm_text(l)]
-        if l["stage"] in ("price", "docs", "done"):
-            return ["Приняла."]
-        res = []
-        if l["age"] is not None and l["age"] < 21 and prof(l):
-            res.append("Учтите: на C и D берут с 21. Можно сначала B, потом профессиональную — так быстрее.")
-        ack = {"country": "Записала.", "basis": "Поняла.", "has": "Приняла.",
-               "cats": "Поняла, категория " + str(l["cats"]) + ".", "age": "Приняла.",
-               "exp": "Поняла.", "target": "Записала.", "geo": "Записала.", "phone": "Записала номер."}.get(l["stage"])
-        if ack:
-            res.append(ack)
-        return res + next_stage(l)
+        q = next_stage(l)[0]
+
+    warn = WARN21 if (l["age"] is not None and l["age"] < 21 and prof(l)) else ""
+    facts = price_text(l) if l["price_sent"] else ""
+
+    if C.VENICE_KEY and cur not in ("confirm", "docs", "price", "done", "handoff") and ai.allow(l["uid"]):
+        try:
+            await bot.send_chat_action(l["uid"], "typing")
+        except Exception:
+            pass
+        got = await ai.turn(t, l, found, q or "", facts)
+        if got:
+            for f in FIELDS:
+                v = got.get(f)
+                if v not in (None, "") and (l[f] is None or l[f] == ""):
+                    l[f] = v
+                    if not hit:
+                        hit = True
+                        l["miss"] = 0
+                        q = next_stage(l)[0]
+            it = got.get("intent")
+            if it and it in C.TXT:
+                return [C.TXT[it]]
+            if hit:
+                parts = [x for x in (warn, (got.get("reply") or "").strip() or ACK.get(cur, ""), q) if x]
+                return ["\n\n".join(parts)]
+            rep = (got.get("reply") or "").strip()
+            if rep:
+                l["miss"] = 0
+                return [rep + ("\n\n" + C.ASK.get(cur, "") if cur in C.ASK else "")]
+    if hit:
+        parts = [x for x in (warn, ACK.get(cur, ""), q) if x]
+        return ["\n\n".join(parts)]
 
     l["miss"] += 1
-    if l["stage"] == "handoff":
+    if cur == "handoff":
         return ["Менеджер уже подключится. Если вопрос срочный — напишите «менеджер» ещё раз."]
     if l["miss"] >= 3:
         l["stage"] = "handoff"
         return ["__handoff__"]
-    tail = C.META.get(l["stage"])
-    return ["Не уловила. " + ("Мне нужно: " + tail if tail else C.ASK.get(l["stage"], "Уточните, пожалуйста."))]
+    tail = C.META.get(cur)
+    return ["Не уловила. " + ("Мне нужно: " + tail if tail else C.ASK.get(cur, "Уточните, пожалуйста."))]
 
 def card(l):
     rows = [("ID", l["uid"]), ("Имя", l.get("name")), ("Юзер", l.get("uname")),
@@ -508,7 +543,7 @@ async def on_text(m: Message):
     l["name"] = m.from_user.full_name
     l["uname"] = ("@" + m.from_user.username) if m.from_user.username else None
     db.log(m.from_user.id, "u", m.text)
-    texts = answer(l, txt)
+    texts = await answer(l, txt)
     db.rescore(l)
     db.save(l)
     db.touch_stage(m.from_user.id, l["stage"])
