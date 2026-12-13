@@ -7,7 +7,7 @@ URL = "https://api.venice.ai/api/v1/chat/completions"
 FIELDS = ["country", "basis", "has", "cats", "age", "exp", "geo", "phone"]
 
 SYS = ("Ты Юлия, менеджер агентства водительских прав. Разбираешь сообщение и пишешь "
-       "короткую подводку. Верни только JSON.")
+       "короткую живую реплику. Верни только JSON.")
 
 def allow(uid):
     if not C.VENICE_KEY:
@@ -40,11 +40,12 @@ async def turn(text, lead, found, question, facts):
         "guarantee|paystage|terms|friend|referral|meta|dunno|none. conf 0..1.\n"
         + _ctx(lead)
         + "\nКод уже распознал: " + (json.dumps(found, ensure_ascii=False) if found else "нет")
-        + "\nСледующий вопрос: " + (question or "нет")
+        + "\nСуть вопроса, которым нужно закончить: " + (question or "нет")
         + ("\nФакты, приводи дословно: " + facts if facts else "")
         + "\nСообщение клиента: " + text + "\n"
-        "reply — подводка 1–2 фразы, женские формы, без вопроса в конце, без «предоплаты», "
-        "новых цифр не выдумывать. Если сказать нечего — пустая строка.\n"
+        "reply — 1–2 фразы, женские формы, живо. Вопрос можно переформулировать своими словами, "
+        "но смысл сохранить и закончить именно им. Без «предоплаты», новых цифр не выдумывать. "
+        "Если вопроса нет — короткая реакция без вопроса.\n"
         "{\"country\":null,\"basis\":null,\"has\":null,\"cats\":null,\"age\":null,\"exp\":null,"
         "\"geo\":null,\"phone\":null,\"intent\":\"none\",\"conf\":0,\"reply\":\"\"}"
     )
