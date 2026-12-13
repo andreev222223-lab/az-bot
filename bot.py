@@ -710,14 +710,17 @@ phone_kb = ReplyKeyboardMarkup(
     keyboard=[[KeyboardButton(text="Отправить номер", request_contact=True)]],
     resize_keyboard=True, one_time_keyboard=True)
 
-DEFAULT_OPT = {"lic": [["Украина", "Польша", "Германия"], ["Молдова", "Литва"], ["Другая страна"]]}
+DEFAULT_OPT = {}
+USE_OPT_BUTTONS = False   # кнопки-варианты из config.OPT выключены; кнопка «номер» остаётся
 
 
 def kb_for(stage):
     """Кнопки-подсказки для текущего шага из C.OPT (клиент может и написать текстом)."""
     if stage == "phone":
         return phone_kb
-    rows = (getattr(C, "OPT", None) or {}).get(stage) or DEFAULT_OPT.get(stage)
+    rows = DEFAULT_OPT.get(stage) if USE_OPT_BUTTONS else None
+    if USE_OPT_BUTTONS and not rows:
+        rows = (getattr(C, "OPT", None) or {}).get(stage)
     if not rows:
         return ReplyKeyboardRemove()
     return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=str(x)) for x in row] for row in rows],
