@@ -1,4 +1,4 @@
-"""db.py — SQLite: WAL, ретраи, бэкапы, база знаний."""
+"""db.py — SQLite: WAL, ретраи, бэкапы, база знаний (этап 2А: архив, история, версия)."""
 import os
 import sqlite3
 import threading
@@ -17,6 +17,13 @@ FUNNEL = ("country", "basis", "has", "lic", "cats", "age", "exp", "target", "geo
 # числовые счётчики: при сбросе обнуляются, а не в NULL
 ZERO = {"price_sent", "docs", "miss", "fix", "confirm_sent", "pay_sent", "human_until", "score"}
 
+# новые колонки kb: только ADD COLUMN, повторный запуск безопасен
+KB_COLS = (("kind", "TEXT DEFAULT 'answer'"), ("key", "TEXT"), ("verbatim", "INTEGER DEFAULT 0"),
+           ("archived", "INTEGER DEFAULT 0"), ("updated_at", "INTEGER"))
+
+# записи этих типов нельзя архивировать и удалять (тексты шагов воронки)
+PROTECTED_KINDS = {"flow"}
+
 
 def conn():
     """Соединение на поток: бот, uvicorn, threadpool и to_thread не мешают друг другу."""
@@ -31,10 +38,22 @@ def conn():
     try:
         c.execute("PRAGMA journal_mode=WAL")
     except sqlite3.OperationalError:
-        pass          # режим уже включён другим процессом и записан в файл — не наша забота
+        pass          # режим уже включён другим процессом и записан в файл
     c.execute("PRAGMA synchronous=NORMAL")
     _local.conn = c
     return c
+
+
+def _retry(c, e, i):
+    """Общая часть ретраев: True — пробуем ещё раз."""
+    msg = str(e).lower()
+    again = ("locked" in msg or "busy" in msg or "within a transaction" in msg
+             or "cannot start" in msg)
+    try:
+        c.rollback()
+    except Exception:
+        pass
+    return again and i < 2
 
 
 def exec_write(sql, args=(), many=False):
@@ -56,14 +75,33 @@ def exec_write(sql, args=(), many=False):
                 raise
         except sqlite3.OperationalError as e:
             last = e
-            msg = str(e).lower()
-            again = ("locked" in msg or "busy" in msg or "within a transaction" in msg
-                     or "cannot start" in msg)
+            if not _retry(c, e, i):
+                raise
+            time.sleep(0.5 * (i + 1))
+    if last:
+        raise last
+
+
+def _txn(fn):
+    """Транзакция для правок kb: история, изменение и счётчик версии — либо всё, либо ничего.
+    fn(c) возвращает число изменённых записей; версия растёт, только если что-то изменилось."""
+    last = None
+    for i in range(3):
+        c = conn()
+        try:
+            c.execute("BEGIN IMMEDIATE")
             try:
-                c.rollback()
+                n = fn(c) or 0
+                if n:
+                    _kb_bump(c)
+                c.commit()
+                return n
             except Exception:
-                pass
-            if not again or i == 2:
+                c.rollback()
+                raise
+        except sqlite3.OperationalError as e:
+            last = e
+            if not _retry(c, e, i):
                 raise
             time.sleep(0.5 * (i + 1))
     if last:
@@ -89,6 +127,32 @@ def _cols():
         return set()
 
 
+def _kb_cols():
+    try:
+        return {r[1] for r in conn().execute("PRAGMA table_info(kb)")}
+    except Exception:
+        return set()
+
+
+def _kb_migrate():
+    """Колонки этапа 2А. Вызывается и из init(), и из migrate(): кто бы ни стартовал первым —
+    бот или админка — к моменту первого запроса колонка archived уже есть."""
+    kb = _kb_cols()
+    for k, t in KB_COLS:
+        if k not in kb:
+            try:
+                conn().execute("ALTER TABLE kb ADD COLUMN " + k + " " + t)
+            except sqlite3.OperationalError:
+                pass      # колонку только что добавил другой процесс
+    kb = _kb_cols()
+    if "kind" in kb:
+        conn().execute("UPDATE kb SET kind='answer' WHERE kind IS NULL OR kind=''")
+    if "verbatim" in kb:
+        conn().execute("UPDATE kb SET verbatim=0 WHERE verbatim IS NULL")
+    if "archived" in kb:
+        conn().execute("UPDATE kb SET archived=0 WHERE archived IS NULL")
+
+
 def init():
     c = conn()
     c.execute("""CREATE TABLE IF NOT EXISTS leads(
@@ -108,7 +172,12 @@ def init():
         UNIQUE(uid, stage))""")
     c.execute("""CREATE TABLE IF NOT EXISTS kb(
         id INTEGER PRIMARY KEY AUTOINCREMENT, q TEXT, a TEXT, keys TEXT, created INTEGER)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS kb_versions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, kb_id INTEGER, q TEXT, a TEXT, keys TEXT,
+        kind TEXT, key TEXT, verbatim INTEGER, archived INTEGER, ts INTEGER, action TEXT)""")
     c.execute("CREATE INDEX IF NOT EXISTS idx_log_uid ON log(uid)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_kbv ON kb_versions(kb_id)")
+    _kb_migrate()
     c.commit()
 
 
@@ -129,6 +198,7 @@ def migrate():
     conn().execute("UPDATE leads SET human_until=? "
                    "WHERE status='human' AND (human_until IS NULL OR human_until=0)",
                    (int(time.time()) + 24 * 3600,))
+    _kb_migrate()
     conn().commit()
 
 
@@ -236,11 +306,49 @@ def get_meta(k):
     return r["v"] if r else None
 
 
+# ---------------------------------------------------------------- база знаний
+
+def _ids(ids):
+    out = []
+    for x in ids:
+        try:
+            out.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _kb_row(c, i):
+    r = c.execute("SELECT * FROM kb WHERE id=?", (i,)).fetchone()
+    return dict(r) if r else None
+
+
+def _protected(row):
+    return (row.get("kind") or "answer") in PROTECTED_KINDS
+
+
+def _kb_bump(c):
+    r = c.execute("SELECT v FROM meta WHERE k='kb_version'").fetchone()
+    try:
+        n = int(r["v"]) if r else 0
+    except (TypeError, ValueError):
+        n = 0
+    c.execute("INSERT INTO meta(k,v) VALUES('kb_version',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+              (str(n + 1),))
+
+
+def _snap(c, row, action):
+    c.execute("INSERT INTO kb_versions(kb_id,q,a,keys,kind,key,verbatim,archived,ts,action) "
+              "VALUES(?,?,?,?,?,?,?,?,?,?)",
+              (row["id"], row["q"], row["a"], row["keys"], row.get("kind"), row.get("key"),
+               row.get("verbatim") or 0, row.get("archived") or 0, int(time.time()), action))
+
+
 def kb_find(tow):
     low = (tow or "").lower()
     if not low:
         return None
-    for r in conn().execute("SELECT a, keys FROM kb ORDER BY id DESC LIMIT 300"):
+    for r in conn().execute("SELECT a, keys FROM kb WHERE archived=0 ORDER BY id DESC LIMIT 300"):
         for k in (r["keys"] or "").split(","):
             k = k.strip().lower()
             if k and k in low:
@@ -248,60 +356,172 @@ def kb_find(tow):
     return None
 
 
-def kb_all(limit=200):
-    return [dict(r) for r in conn().execute("SELECT * FROM kb ORDER BY id DESC LIMIT ?", (limit,))]
+def kb_all(limit=200, archived=0):
+    """archived=0 — активные, 1 — архив, None — всё."""
+    if archived is None:
+        sql, args = "SELECT * FROM kb ORDER BY id DESC LIMIT ?", (limit,)
+    else:
+        sql, args = "SELECT * FROM kb WHERE archived=? ORDER BY id DESC LIMIT ?", (1 if archived else 0, limit)
+    return [dict(r) for r in conn().execute(sql, args)]
 
 
-def kb_add(q, a, keys):
-    _write("INSERT INTO kb(q, a, keys, created) VALUES(?,?,?,?)", (q, a, keys, int(time.time())))
+def kb_by_ids(ids):
+    clean = _ids(ids)
+    if not clean:
+        return []
+    return [dict(r) for r in conn().execute(
+        "SELECT * FROM kb WHERE id IN (%s)" % ",".join("?" * len(clean)), tuple(clean))]
 
 
-def kb_count():
-    return conn().execute("SELECT COUNT(*) FROM kb").fetchone()[0]
+def kb_add(q, a, keys, kind="answer", key=None, verbatim=0):
+    now = int(time.time())
+
+    def work(c):
+        c.execute("INSERT INTO kb(q,a,keys,kind,key,verbatim,archived,created,updated_at) "
+                  "VALUES(?,?,?,?,?,?,0,?,?)", (q, a, keys, kind, key, int(verbatim), now, now))
+        return 1
+    _txn(work)
+
+
+def kb_count(archived=0):
+    if archived is None:
+        return conn().execute("SELECT COUNT(*) FROM kb").fetchone()[0]
+    return conn().execute("SELECT COUNT(*) FROM kb WHERE archived=?", (1 if archived else 0,)).fetchone()[0]
+
+
+def kb_update(i, q, a, keys, action="edit"):
+    def work(c):
+        row = _kb_row(c, i)
+        if not row:
+            return 0
+        if (row["q"], row["a"], row["keys"]) == (q, a, keys):
+            return 0          # ничего не поменялось — ни версии, ни записи в истории
+        _snap(c, row, action)
+        c.execute("UPDATE kb SET q=?, a=?, keys=?, updated_at=? WHERE id=?",
+                  (q, a, keys, int(time.time()), i))
+        return 1
+    return _txn(work)
+
+
+def kb_set_archived(ids, flag, action):
+    """Возвращает число реально изменённых записей. Тексты воронки (flow) пропускаются."""
+    clean = _ids(ids)
+    want = 1 if flag else 0
+
+    def work(c):
+        n = 0
+        for i in clean:
+            row = _kb_row(c, i)
+            if not row or (row.get("archived") or 0) == want:
+                continue
+            if want and _protected(row):
+                continue
+            _snap(c, row, action)
+            c.execute("UPDATE kb SET archived=?, updated_at=? WHERE id=?",
+                      (want, int(time.time()), i))
+            n += 1
+        return n
+    return _txn(work)
+
+
+def kb_archive(ids):
+    return kb_set_archived(ids, 1, "archive")
+
+
+def kb_restore(ids):
+    return kb_set_archived(ids, 0, "restore")
+
+
+def kb_delete_hard(ids):
+    """Удаление навсегда: только из архива и никогда для текстов воронки."""
+    clean = _ids(ids)
+
+    def work(c):
+        n = 0
+        for i in clean:
+            row = _kb_row(c, i)
+            if not row or _protected(row) or not row.get("archived"):
+                continue
+            _snap(c, row, "delete")
+            c.execute("DELETE FROM kb WHERE id=?", (i,))
+            n += 1
+        return n
+    return _txn(work)
 
 
 def kb_del(i):
-    _write("DELETE FROM kb WHERE id=?", (i,))
-
-
-def kb_update(i, q, a, keys):
-    exec_write("UPDATE kb SET q=?, a=?, keys=? WHERE id=?", (q, a, keys, i))
+    """Старое имя для «Удалить» в админке: теперь переносит в архив, а не стирает."""
+    return kb_archive([i])
 
 
 def kb_del_many(ids):
-    clean = []
-    for x in ids:
-        try:
-            clean.append(int(x))
-        except (TypeError, ValueError):
-            continue
-    if not clean:
+    """Массовое «Удалить»: тоже в архив."""
+    return kb_archive(ids)
+
+
+def kb_versions(kb_id):
+    return [dict(r) for r in conn().execute(
+        "SELECT * FROM kb_versions WHERE kb_id=? ORDER BY id DESC LIMIT 100", (kb_id,))]
+
+
+def kb_version(vid):
+    r = conn().execute("SELECT * FROM kb_versions WHERE id=?", (vid,)).fetchone()
+    return dict(r) if r else None
+
+
+def kb_revert(vid):
+    v = kb_version(vid)
+    if not v:
+        return False
+
+    def work(c):
+        row = _kb_row(c, v["kb_id"])
+        if not row:
+            return 0
+        _snap(c, row, "revert")
+        # возвращаем только содержимое; архив/активность и тип записи (flow) не трогаем:
+        # для этого есть «В архив»/«Восстановить», а откат текста не должен прятать запись от бота
+        c.execute("UPDATE kb SET q=?, a=?, keys=?, verbatim=?, updated_at=? WHERE id=?",
+                  (v["q"], v["a"], v["keys"], v.get("verbatim") or 0, int(time.time()), v["kb_id"]))
+        return 1
+    return bool(_txn(work))
+
+
+def kb_version_no():
+    r = conn().execute("SELECT v FROM meta WHERE k='kb_version'").fetchone()
+    try:
+        return int(r["v"]) if r else 0
+    except (TypeError, ValueError):
         return 0
-    exec_write("DELETE FROM kb WHERE id IN (%s)" % ",".join("?" * len(clean)), tuple(clean))
-    return len(clean)
 
 
 def kb_replace_text(find, repl, where, ids=None):
-    """Массовая замена подстроки одной транзакцией. Возвращает число изменённых записей."""
+    """Массовая замена подстроки одной транзакцией. Возвращает число изменённых записей.
+    Записи читаются внутри транзакции, чтобы не затереть чужую правку, сделанную секундой раньше."""
     where = [w for w in (where or []) if w in ("q", "a", "keys")]
     if not find or not where:
         return 0
-    rows = kb_all(100000)
-    if ids:
-        keep = {str(x) for x in ids}
-        rows = [r for r in rows if str(r.get("id")) in keep]
-    out = []
-    for r in rows:
-        new = {k: str(r.get(k) or "") for k in ("q", "a", "keys")}
-        for k in where:
-            new[k] = new[k].replace(find, repl)
-        if not new["q"].strip() or not new["a"].strip():
-            continue
-        if any(new[k] != str(r.get(k) or "") for k in where):
-            out.append((new["q"], new["a"], new["keys"], r["id"]))
-    if out:
-        exec_write("UPDATE kb SET q=?, a=?, keys=? WHERE id=?", out, many=True)
-    return len(out)
+    keep = {x for x in _ids(ids)} if ids else None
+
+    def work(c):
+        n = 0
+        for r in [dict(x) for x in c.execute("SELECT * FROM kb")]:
+            if keep is not None and r["id"] not in keep:
+                continue
+            if keep is None and r.get("archived"):
+                continue          # «заменить во всей базе» = только активные записи, архив не трогаем
+            new = {k: str(r.get(k) or "") for k in ("q", "a", "keys")}
+            for k in where:
+                new[k] = new[k].replace(find, repl)
+            if not new["q"].strip() or not new["a"].strip():
+                continue
+            if any(new[k] != str(r.get(k) or "") for k in where):
+                _snap(c, r, "replace")
+                c.execute("UPDATE kb SET q=?, a=?, keys=?, updated_at=? WHERE id=?",
+                          (new["q"], new["a"], new["keys"], int(time.time()), r["id"]))
+                n += 1
+        return n
+    return _txn(work)
 
 
 def backup():
