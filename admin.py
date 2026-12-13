@@ -462,9 +462,84 @@ a.kpi:hover{text-decoration:none;border-color:#aeb7be}
 .inp:focus{border-color:#4c8bf5}
 textarea.inp{height:90px;resize:vertical}
 .hide{display:none!important}
+.cb{width:36px;text-align:center}.cb input{width:16px;height:16px;cursor:pointer;vertical-align:middle}
+tr.kbr{cursor:pointer}tr.kbr.sel td{background:#eef4fe}
+.dlg{border:0;border-radius:4px;padding:0;width:min(640px,92vw);box-shadow:0 12px 40px rgba(20,30,40,.3)}
+.dlg::backdrop{background:rgba(20,32,45,.45)}
+.dlg form{padding:22px 24px 18px}.dlg h3{margin:0 0 14px;font-size:16px}
+.dlg label.l{display:block;font-size:12px;color:#92989b;margin:0 0 4px}
+.dbtn{display:flex;justify-content:flex-end;gap:10px;margin-top:6px}
+.flash{background:#e3f6e8;color:#2c8a45;border:1px solid #bfe5c9;border-radius:2px;padding:10px 14px;margin-bottom:14px;font-size:14px}
+.flash.no{background:#fff7e0;color:#9a6b12;border-color:#f0dfa6}
+tr.kbr:target td{background:#fffbe5}
+.btn.red{background:#e5534b;border-color:#e5534b;color:#fff}.btn.red:hover{background:#d33f37}
+.bulk{position:fixed;left:78px;right:0;bottom:0;height:58px;background:#1e3a55;color:#fff;display:flex;align-items:center;
+  gap:12px;padding:0 24px;font-size:15px;transform:translateY(100%);transition:transform .15s;z-index:25}
+.bulk.on{transform:none}
+body:has(.bulk.on) .page{padding-bottom:80px}.bulk span{margin-right:auto}.bulk .btn:not(.red){background:transparent;color:#fff;border-color:#4d6a86}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#313942;color:#fff;padding:9px 16px;border-radius:3px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.on{opacity:1}
 """
+
+KB_DIALOGS = """
+<dialog id="dEdit" class="dlg"><form method="post" id="fEdit">
+<h3>Изменить запись <span class="muted" id="eid"></span></h3>
+<label class="l">Вопрос клиента</label><input class="inp" name="q" required>
+<label class="l">Ответ</label><textarea class="inp" name="a" style="height:200px" required></textarea>
+<label class="l">Ключи через запятую</label><input class="inp" name="keys">
+<div class="dbtn"><button type="button" class="btn" data-close>Отмена</button><button class="btn blue">Сохранить</button></div>
+</form></dialog>
+<dialog id="dRep" class="dlg"><form method="post" action="/kb/replace" id="fRep">
+<h3>Найти и заменить</h3><p class="muted" id="rscope" style="margin:0 0 14px"></p>
+<label class="l">Найти (точно, с учётом регистра)</label><input class="inp" name="find" required>
+<label class="l">Заменить на (пусто — просто удалить найденное)</label><input class="inp" name="repl">
+<div style="display:flex;gap:18px;margin:2px 0 14px">
+<label class="ck"><input type="checkbox" name="where" value="a" checked>в ответах</label>
+<label class="ck"><input type="checkbox" name="where" value="q" checked>в вопросах</label>
+<label class="ck"><input type="checkbox" name="where" value="keys">в ключах</label></div>
+<p class="muted" id="rcount" style="margin:0 0 6px"></p><div id="rids"></div>
+<div class="dbtn"><button type="button" class="btn" data-close>Отмена</button><button class="btn blue">Заменить</button></div>
+</form></dialog>"""
+
+KB_JS = """<script>
+(()=>{const rows=[...document.querySelectorAll('tr.kbr')],all=document.getElementById('kball'),
+bar=document.getElementById('bulk'),n=document.getElementById('bulkn');let last=null;
+const boxes=()=>rows.map(r=>r.querySelector('input'));
+const vis=()=>rows.filter(r=>!r.classList.contains('hide')).map(r=>r.querySelector('input'));
+function upd(){const c=boxes().filter(b=>b.checked).length;n.textContent=c;bar.classList.toggle('on',c>0);
+  rows.forEach(r=>r.classList.toggle('sel',r.querySelector('input').checked));
+  const v=vis();all.checked=v.length>0&&v.every(b=>b.checked);all.indeterminate=!all.checked&&v.some(b=>b.checked);}
+rows.forEach((r,i)=>{const b=r.querySelector('input');
+  r.addEventListener('click',e=>{if(e.target.closest('a,button'))return;
+    if(e.target!==b)b.checked=!b.checked;
+    if(e.shiftKey&&last!==null){const [a,z]=[Math.min(last,i),Math.max(last,i)];
+      for(let k=a;k<=z;k++){if(!rows[k].classList.contains('hide'))rows[k].querySelector('input').checked=b.checked}}
+    last=i;upd();});});
+all&&all.addEventListener('change',()=>{vis().forEach(b=>b.checked=all.checked);upd();});
+document.getElementById('bulkoff').onclick=()=>{boxes().forEach(b=>b.checked=false);upd();};
+document.getElementById('bulkdel').onclick=()=>{const c=boxes().filter(b=>b.checked).length;
+  if(c&&confirm('Удалить выбранные записи ('+c+')? Отменить будет нельзя.'))document.getElementById('kbf').submit();};
+const q=document.getElementById('q');q&&q.addEventListener('input',()=>setTimeout(upd,0));upd();
+const dE=document.getElementById('dEdit'),fE=document.getElementById('fEdit');
+rows.forEach(r=>r.querySelector('[data-edit]').addEventListener('click',()=>{const d=r.dataset;
+  fE.action='/kb/edit/'+d.id;document.getElementById('eid').textContent='#'+d.id;
+  fE.q.value=d.q;fE.a.value=d.a;fE.keys.value=d.k;dE.showModal();fE.a.focus();}));
+const dR=document.getElementById('dRep'),fR=document.getElementById('fRep'),rids=document.getElementById('rids');
+const target=()=>{const s=rows.filter(r=>r.querySelector('input').checked);return s.length?s:null;};
+function cnt(){const f=fR.find.value,w=[...fR.querySelectorAll('[name=where]:checked')].map(x=>x.value);
+  const map={q:'q',a:'a',keys:'k'};const pool=target()||rows;
+  const c=f?pool.filter(r=>w.some(k=>(r.dataset[map[k]]||'').includes(f))).length:0;
+  document.getElementById('rcount').textContent=f?('Совпадение найдено в записях: '+c+(target()?'':' (видно первые 300)')):'';}
+document.querySelectorAll('[data-replace]').forEach(b=>b.addEventListener('click',()=>{const t=target();
+  rids.innerHTML='';(t||[]).forEach(r=>{const i=document.createElement('input');i.type='hidden';i.name='ids';i.value=r.dataset.id;rids.appendChild(i);});
+  document.getElementById('rscope').textContent=t?('Только в выбранных записях: '+t.length):'Во всей базе знаний (ничего не выбрано)';
+  cnt();dR.showModal();fR.find.focus();}));
+fR.addEventListener('input',cnt);
+fR.addEventListener('submit',e=>{if(!confirm('Заменить? Отменить будет нельзя.'))e.preventDefault();});
+document.querySelectorAll('dialog [data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
+document.querySelectorAll('dialog').forEach(d=>d.addEventListener('click',e=>{if(e.target===d)d.close();}));
+})();
+</script>"""
 
 JS = """<script>
 const ff=document.getElementById('ff'),fb=document.getElementById('fbox'),q=document.getElementById('q');
@@ -593,25 +668,42 @@ def _summary(f, leads, path):
 # ---------------------------------------------------------------- база знаний
 
 @app.get("/kb", response_class=HTMLResponse)
-def kb_list(_=Depends(auth)):
+def kb_list(request: Request, _=Depends(auth)):
     rows = [_d(r) for r in db.kb_all(300)]
+    done = request.query_params.get("replaced")
+    flash = ""
+    if done is not None and done.isdigit():
+        n = int(done)
+        flash = (f'<div class="flash">Заменено в {_n(n, "записи", "записях", "записях")}</div>' if n
+                 else '<div class="flash no">Совпадений не найдено — ничего не изменилось</div>')
     trs = "".join(
-        f'<tr data-s="{_esc((str(r["q"]) + " " + str(r["a"]) + " " + str(r["keys"])).lower())}">'
+        f'<tr class="kbr" id="kb{_esc(r["id"])}" data-id="{_esc(r["id"])}" data-q="{_esc(r["q"])}" data-a="{_esc(r["a"])}" '
+        f'data-k="{_esc(r["keys"])}" data-s="{_esc((str(r["q"]) + " " + str(r["a"]) + " " + str(r["keys"])).lower())}">'
+        f'<td class="cb"><input type="checkbox" name="ids" value="{_esc(r["id"])}" form="kbf"></td>'
         f'<td class="muted">{_esc(r["id"])}</td><td>{_esc(r["q"])}</td>'
         f'<td style="white-space:pre-wrap">{_esc(r["a"])}</td>'
         f'<td>{"".join(f"<span class=tag>{_esc(k.strip())}</span> " for k in str(r["keys"] or "").split(",") if k.strip())}</td>'
-        f'<td><a class="btn sm" href="/kb/del/{r["id"]}" '
+        f'<td style="white-space:nowrap"><button type="button" class="btn sm" data-edit>изменить</button> '
+        f'<a class="btn sm" href="/kb/del/{r["id"]}" '
         f'onclick="return confirm(\'Удалить запись {r["id"]}?\')">удалить</a></td></tr>' for r in rows)
-    body = ('<div class="page"><div class="box" id="add"><h3 style="margin-bottom:12px">Новая запись</h3>'
+    body = (f'<div class="page">{flash}<div class="box" id="add"><h3 style="margin-bottom:12px">Новая запись</h3>'
             '<form method="post" action="/kb/add">'
             '<input class="inp" name="q" placeholder="Вопрос клиента">'
             '<textarea class="inp" name="a" placeholder="Ответ"></textarea>'
             '<input class="inp" name="keys" placeholder="Ключи через запятую">'
             '<button class="btn blue">Сохранить</button></form></div>'
-            '<div class="box" style="padding:0"><table class="tbl"><thead><tr><th>id</th><th>вопрос</th><th>ответ</th>'
-            '<th>ключи</th><th></th></tr></thead>'
-            f'<tbody>{trs or "<tr><td colspan=5 class=muted>пусто — нажми «Заполнить из kb_seed»</td></tr>"}</tbody></table></div></div>')
+            '<form id="kbf" method="post" action="/kb/del"></form>'
+            '<div class="box" style="padding:0"><table class="tbl"><thead><tr>'
+            '<th class="cb"><input type="checkbox" id="kball" title="выбрать все видимые"></th>'
+            '<th>id</th><th>вопрос</th><th>ответ</th><th>ключи</th><th></th></tr></thead>'
+            f'<tbody>{trs or "<tr><td colspan=6 class=muted>пусто — нажми «Заполнить из kb_seed»</td></tr>"}</tbody></table></div></div>'
+            '<div class="bulk" id="bulk"><span>Выбрано: <b id="bulkn">0</b></span>'
+            '<button type="button" class="btn sm" id="bulkoff">Снять выбор</button>'
+            '<button type="button" class="btn sm" data-replace>Найти и заменить</button>'
+            '<button type="button" class="btn sm red" id="bulkdel">Удалить выбранные</button></div>'
+            + KB_DIALOGS + KB_JS)
     actions = ('<a class="btn" href="/kb/seed">Заполнить из kb_seed</a>'
+               '<button type="button" class="btn" data-replace>Найти и заменить</button>'
                '<a class="btn blue" href="#add">+ Новая запись</a>')
     search = (f'<label class="srch">{_icon("search")}'
               '<input id="q" placeholder="Поиск по базе" autocomplete="off"></label>')
@@ -627,6 +719,91 @@ async def kb_add(request: Request, _=Depends(auth)):
     k = (f.get("keys") or "").strip()
     if q and a:
         db.kb_add(q, a, k)
+    return RedirectResponse("/kb", status_code=303)
+
+
+def _kb_table():
+    """Имя таблицы базы знаний (колонки id, q, a, keys) — чтобы править запись, не меняя её id."""
+    c = db.conn()
+    for (name,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        cols = {r[1] for r in c.execute('PRAGMA table_info("%s")' % name.replace('"', '""'))}
+        if {"id", "q", "a", "keys"} <= cols:
+            return name
+    return None
+
+
+def _kb_get(i):
+    for r in db.kb_all(100000):
+        r = _d(r)
+        if str(r.get("id")) == str(i):
+            return r
+    return None
+
+
+def _kb_update(i, q, a, k):
+    fn = getattr(db, "kb_update", None)
+    if fn:
+        fn(i, q, a, k)
+        return
+    t = _kb_table()
+    if t:
+        c = db.conn()
+        c.execute('UPDATE "%s" SET q=?, a=?, keys=? WHERE id=?' % t.replace('"', '""'), (q, a, k, i))
+        c.commit()
+    else:  # запасной путь: новая запись вместо старой (id поменяется)
+        db.kb_add(q, a, k)
+        db.kb_del(i)
+
+
+def _same_site(request):
+    # защита от подделки запроса с чужого сайта: браузер сам ставит этот заголовок
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "запрос с чужого сайта")
+
+
+@app.post("/kb/edit/{i}")
+async def kb_edit(i: int, request: Request, _=Depends(auth)):
+    _same_site(request)
+    f = await request.form()
+    q = (f.get("q") or "").strip()
+    a = (f.get("a") or "").strip()
+    k = (f.get("keys") or "").strip()
+    if q and a and _kb_get(i):
+        _kb_update(i, q, a, k)
+    return RedirectResponse("/kb#kb%d" % i, status_code=303)
+
+
+@app.post("/kb/replace")
+async def kb_replace(request: Request, _=Depends(auth)):
+    _same_site(request)
+    f = await request.form()
+    find = f.get("find") or ""
+    repl = f.get("repl") or ""
+    where = set(f.getlist("where")) & {"q", "a", "keys"}
+    ids = {str(x) for x in f.getlist("ids")}
+    changed = 0
+    if find and where:
+        for r in [_d(x) for x in db.kb_all(100000)]:
+            if ids and str(r.get("id")) not in ids:
+                continue
+            new = {k: str(r.get(k) or "") for k in ("q", "a", "keys")}
+            for k in where:
+                new[k] = new[k].replace(find, repl)
+            if any(new[k] != str(r.get(k) or "") for k in where) and new["q"].strip() and new["a"].strip():
+                _kb_update(r["id"], new["q"], new["a"], new["keys"])
+                changed += 1
+    return RedirectResponse("/kb?replaced=%d" % changed, status_code=303)
+
+
+@app.post("/kb/del")
+async def kb_del_many(request: Request, _=Depends(auth)):
+    _same_site(request)
+    f = await request.form()
+    for x in f.getlist("ids"):
+        try:
+            db.kb_del(int(x))
+        except ValueError:
+            continue
     return RedirectResponse("/kb", status_code=303)
 
 
