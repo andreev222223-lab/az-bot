@@ -178,8 +178,7 @@ def parse(l, t):
         m = re.search(r"(^|[^\d])(1[6-9]|[2-6]\d|7[0-5])(?![\d])", t)
         if m:
             l["age"] = int(m.group(2))
-          if prof(l) and (l["exp"] is None or ov) and re.search(r"стаж\w*\s+нет|нет стаж|без стаж|не вожу|не водил", t, re.I):
-        l["exp"] = 0
+         if prof(l) and (l["exp"] is None or ov) and re.search(r"стаж\w*\s+нет|нет стаж|без стаж|не вожу|не водил", t, re.I): l["exp"] = 0
     if prof(l) and (l["exp"] is None or ov):
         m = re.search(r"(\d{1,2})\s*(год|года|лет)", t, re.I)
         if m:
