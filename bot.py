@@ -100,6 +100,48 @@ HARD_INTENT = {"price", "scam", "refund", "registry", "exchange", "noexam", "req
 ORDER = ["country", "basis", "has", "cats", "age", "exp", "target", "geo",
          "confirm", "price", "ask", "phone", "docs", "done"]
 
+ENUM_COUNTRY = {"PL", "DE", "LT", "RO", "MD", "UA", "BY", "KZ", "RU", "OTHER"}
+ENUM_BASIS = {"vng", "pobyt", "cit", "par", "rez", "other"}
+ENUM_CATS = {"A", "B", "C", "D", "CE", "B,C"}
+ENUM_GEO = {"PL", "LT", "RO", "DE"}
+ALLOWED = {"country": {"country", "geo"}, "basis": {"basis"}, "has": {"has", "cats"},
+           "cats": {"cats", "has"}, "age": {"age"}, "exp": {"exp"},
+           "target": {"target", "geo"}, "geo": {"geo"}, "phone": {"phone"}}
+
+def clean(got):
+    out = {}
+    v = got.get("country")
+    if isinstance(v, str) and v.upper() in ENUM_COUNTRY:
+        out["country"] = v.upper()
+    v = got.get("basis")
+    if isinstance(v, str) and v in ENUM_BASIS:
+        out["basis"] = v
+    v = got.get("has")
+    if v in (0, 1, "0", "1"):
+        out["has"] = int(v)
+    v = got.get("cats")
+    if isinstance(v, str):
+        k = v.upper().replace(" ", "")
+        if k in ENUM_CATS:
+            out["cats"] = k
+    for f, lo, hi in (("age", 16, 75), ("exp", 0, 50)):
+        v = got.get(f)
+        try:
+            n = int(str(v).strip())
+        except Exception:
+            continue
+        if lo <= n <= hi:
+            out[f] = n
+    v = got.get("geo")
+    if isinstance(v, str) and v.upper() in ENUM_GEO:
+        out["geo"] = v.upper()
+    v = got.get("phone")
+    if isinstance(v, str):
+        d = re.sub(r"[^\d+]", "", v)
+        if 9 <= len(re.sub(r"\D", "", d)) <= 15:
+            out["phone"] = d
+    return out
+
 def rl(uid):
     now = time.time()
     b = RATE.setdefault(uid, [0, now, 0.0])
@@ -271,6 +313,7 @@ def stage_hit(l, t):
 
 async def answer(l, t):
     low = t.lower().strip()
+    logging.info("in uid=%s stage=%s text=%r", l["uid"], l["stage"], t[:120])
     if l.get("status") == "human":
         return []
     if (l.get("human_until") or 0) > time.time():
@@ -348,6 +391,8 @@ async def answer(l, t):
     parse(l, t)
     found = {k: l[k] for k in FIELDS if l[k] != before[k]}
     hit = bool(found) or stage_hit(l, t)
+    if found:
+        logging.info("hit uid=%s %s", l["uid"], ",".join(found))
 
     if cur == "confirm" and hit:
         return [confirm_text(l)]
@@ -368,15 +413,17 @@ async def answer(l, t):
         except Exception:
             pass
         got = await ai.turn(t, l, found, q or "", facts)
+        logging.info("ai uid=%s conf=%s", l["uid"], (got or {}).get("conf"))
         if got:
-            for f in FIELDS:
-                v = got.get(f)
-                if v not in (None, "") and (l[f] is None or l[f] == ""):
-                    l[f] = v
-                    if not hit:
-                        hit = True
-                        l["miss"] = 0
-                        q = advance(l)[0]
+            if got.get("conf", 0) >= 0.55:
+                allow = ALLOWED.get(cur, set(FIELDS))
+                for f, v in clean(got).items():
+                    if f in allow and (l[f] is None or l[f] == ""):
+                        l[f] = v
+                        if not hit:
+                            hit = True
+                            l["miss"] = 0
+                            q = advance(l)[0]
             it = got.get("intent")
             if it and it in HARD_INTENT and it in C.TXT:
                 tail = ("\n\n" + C.ASK[l["stage"]]) if l["stage"] in ONB else ""
@@ -398,6 +445,7 @@ async def answer(l, t):
         return ["\n\n".join(parts)]
 
     l["miss"] += 1
+    logging.info("miss uid=%s n=%d", l["uid"], l["miss"])
     if cur == "handoff":
         return ["Менеджер уже подключится. Если вопрос срочный — напишите «менеджер» ещё раз."]
     if l["miss"] >= 3:
@@ -570,10 +618,14 @@ async def on_text(m: Message):
     if r == "gap":
         await asyncio.sleep(0.3)
     l = db.get(m.from_user.id)
+    st0 = l["stage"]
+    t0 = time.time()
     l["name"] = m.from_user.full_name
     l["uname"] = ("@" + m.from_user.username) if m.from_user.username else None
     db.log(m.from_user.id, "u", m.text)
     texts = await answer(l, txt)
+    logging.info("turn uid=%s %s->%s ms=%d out=%d", m.from_user.id, st0, l["stage"],
+                 int((time.time() - t0) * 1000), len(texts))
     db.rescore(l)
     db.save(l)
     db.touch_stage(m.from_user.id, l["stage"])
