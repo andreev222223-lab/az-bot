@@ -78,6 +78,7 @@ PRICEQ = re.compile(r"стои|цена|цен[аыу]|сколько сто|п�
 TERMS = re.compile(r"сколько дней|сколько по времени|как долго|сроки|срок|когда буду|за сколько сдела", re.I)
 METAQ = re.compile(r"это как|как это|не понял|что делать|объясни|что нужно|что от меня|что ввести|что писать|не понятно|непонятно", re.I)
 DUNNO = re.compile(r"не знаю|не уверен|не помню|хз", re.I)
+READY = re.compile(r"готов|давайте|поехали|оформля|начина|да, готов", re.I)
 YES = re.compile(r"^\s*(да|ага|верно|всё верно|все верно|подтверждаю|ок|окей)\b", re.I)
 NOPE = re.compile(r"^\s*(нет|неа|не верно|неверно|не так)\b", re.I)
 GREET = re.compile(r"^\s*(привет|здравствуй|здорово|добрый|хай|доброе|вітаю|привіт)", re.I)
@@ -86,11 +87,18 @@ HANDOFF = re.compile(r"менеджер|человек[ау]?|позовите|�
 RESTART = re.compile(r"заново|с начала|сброс|другой клиент|спочатку", re.I)
 
 FIELDS = ("country", "basis", "has", "cats", "age", "exp", "target", "geo", "phone")
+ONB = ("country", "basis", "has", "cats", "age", "exp", "target", "geo")
 RATE, FLOOD_SAID = {}, {}
+
 ACK = {"country": "Записала.", "basis": "Поняла.", "has": "Приняла.",
        "age": "Приняла.", "exp": "Поняла.", "target": "Записала.",
        "geo": "Записала.", "phone": "Записала номер."}
 WARN21 = "Учтите: на C и D берут с 21. Можно сначала B, потом профессиональную — так быстрее."
+HARD_INTENT = {"price", "scam", "refund", "registry", "exchange", "noexam", "reqs",
+               "guarantee", "paystage", "terms", "friend", "referral", "pause"}
+
+ORDER = ["country", "basis", "has", "cats", "age", "exp", "target", "geo",
+         "confirm", "price", "ask", "phone", "docs", "done"]
 
 def rl(uid):
     now = time.time()
@@ -212,15 +220,30 @@ def price_text(l):
         s += " Профессиональная категория считается отдельно, от 6500 € по Германии."
     return s
 
-def next_stage(l):
-    for s in ["country", "basis", "has", "cats", "age", "exp", "target", "geo", "phone"]:
+def advance(l):
+    cur = l["stage"]
+    if cur not in ORDER:
+        cur = "country"
+    for s in ORDER[ORDER.index(cur) + 1:]:
         if s in ("age", "exp") and not prof(l):
             continue
-        if l[s] is None or l[s] == "":
-            l["stage"] = s
-            return [C.ASK[s]]
-    l["stage"] = "confirm"
-    return [confirm_text(l)]
+        if s in FIELDS and l[s] not in (None, ""):
+            continue
+        l["stage"] = s
+        if s == "confirm":
+            return [confirm_text(l)]
+        if s == "price":
+            l["price_sent"] = 1
+            return [price_text(l)]
+        if s == "ask":
+            return [C.ASK["ask"]]
+        if s == "docs":
+            return [C.TXT["docs"]]
+        if s == "done":
+            return ["Все три на месте."]
+        return [C.ASK[s]]
+    l["stage"] = "done"
+    return []
 
 def stage_hit(l, t):
     s = l["stage"]
@@ -262,13 +285,16 @@ async def answer(l, t):
             return ["Менеджер уже подключится."]
         l["stage"] = "handoff"
         return ["__handoff__"]
+
     for rx, key in [(REFUND, "refund"), (EXCHANGE, "exchange"), (ORIG, "orig"),
                     (NOEXAM, "noexam"), (REQS, "reqs"), (REGISTRY, "registry"), (SCAM, "scam"),
                     (OFFENCE, "offence"), (MED, "med"), (DOCSQ, "docs"),
                     (CONTRACT, "contract"), (GUARANTEE, "guarantee"), (PAYSTAGE, "paystage")]:
         if rx.search(low):
-            return [C.TXT[key]]
-    if FRIEND.search(low) and l["stage"] != "country":
+            tail = ("\n\n" + C.ASK[l["stage"]]) if l["stage"] in ONB else ""
+            return [C.TXT[key] + tail]
+
+    if FRIEND.search(low) and l["stage"] not in ("country", "ask"):
         return [C.TXT["friend"]]
     if REFERRAL.search(low):
         return [C.TXT["referral"]]
@@ -279,8 +305,8 @@ async def answer(l, t):
     hit = db.kb_find(low)
     if hit:
         return [hit]
-    if PRICEQ.search(low) and not l["price_sent"] and l["stage"] not in ("price", "docs", "done"):
-        return ["Коротко: " + price_text(l) + "\nВернёмся к деталям — " + C.ASK.get(l["stage"], "")]
+    if PRICEQ.search(low) and not l["price_sent"] and l["stage"] not in ("ask", "confirm", "docs", "done"):
+        return ["Коротко: " + price_text(l) + "\n\nВернёмся к шагу — " + C.ASK.get(l["stage"], "")]
     if METAQ.search(low) and l["stage"] != "confirm":
         return [C.META.get(l["stage"], "Уточню у менеджера.")]
     if DUNNO.search(low):
@@ -293,8 +319,12 @@ async def answer(l, t):
             return ["Поправила. Как верно?"]
         if YES.search(low):
             l["price_sent"] = 1
-            l["stage"] = "docs"
-            return [price_text(l), "Если по сумме ок — пришлю список документов.", C.TXT["docs"]]
+            l["stage"] = "ask"
+            return [price_text(l), C.ASK["ask"]]
+
+    if l["stage"] == "ask" and READY.search(low) and not PRICEQ.search(low):
+        l["stage"] = "phone"
+        return ["Отлично. " + C.ASK["phone"]]
 
     if l["stage"] == "docs" and re.search(r"фото|паспорт|прописк|мельдун|права", low):
         l["docs"] += 1
@@ -314,18 +344,18 @@ async def answer(l, t):
 
     if cur == "confirm" and hit:
         return [confirm_text(l)]
-    if cur in ("price", "docs", "done") and hit:
+    if cur in ("docs", "done") and hit:
         return ["Приняла."]
 
     q = None
     if hit:
         l["miss"] = 0
-        q = next_stage(l)[0]
+        q = advance(l)[0]
 
     warn = WARN21 if (l["age"] is not None and l["age"] < 21 and prof(l)) else ""
     facts = price_text(l) if l["price_sent"] else ""
 
-    if C.VENICE_KEY and cur not in ("confirm", "docs", "price", "done", "handoff") and ai.allow(l["uid"]):
+    if C.VENICE_KEY and cur not in ("docs", "done", "handoff") and ai.allow(l["uid"]):
         try:
             await bot.send_chat_action(l["uid"], "typing")
         except Exception:
@@ -339,17 +369,22 @@ async def answer(l, t):
                     if not hit:
                         hit = True
                         l["miss"] = 0
-                        q = next_stage(l)[0]
+                        q = advance(l)[0]
             it = got.get("intent")
-            if it and it in C.TXT:
-                return [C.TXT[it]]
+            if it and it in HARD_INTENT and it in C.TXT:
+                tail = ("\n\n" + C.ASK[l["stage"]]) if l["stage"] in ONB else ""
+                return [C.TXT[it] + tail]
+            if it == "docs" and not hit:
+                return [C.TXT["docs"]]
             if hit:
-                parts = [x for x in (warn, (got.get("reply") or "").strip() or ACK.get(cur, ""), q) if x]
-                return ["\n\n".join(parts)]
+                rep = (got.get("reply") or "").strip()
+                if not rep:
+                    rep = (ACK.get(cur, "") + ("\n\n" + q if q else "")).strip()
+                return ["\n\n".join([x for x in (warn, rep) if x])]
             rep = (got.get("reply") or "").strip()
             if rep:
                 l["miss"] = 0
-                return [rep + ("\n\n" + C.ASK.get(cur, "") if cur in C.ASK else "")]
+                return [rep]
     if hit:
         parts = [x for x in (warn, ACK.get(cur, ""), q) if x]
         return ["\n\n".join(parts)]
@@ -436,20 +471,7 @@ async def on_start(m: Message):
         await m.answer("Здравствуйте! Заявка уже принята в работу, менеджер свяжется. "
                        "Если нужно что-то добавить — напишите здесь.")
         return
-    if time.time() - (l["updated"] or 0) > 14 * 86400:
-        await m.answer("Здравствуйте! Прошло время. Продолжим с того, что есть, или начнём заново? "
-                       "Напишите «заново», если хотите с нуля.")
-    if l["stage"] in FIELDS and l.get(l["stage"]) not in (None, ""):
-        nxt = next_stage(l)
-        db.save(l)
-        await m.answer("Здравствуйте! Продолжим.")
-        await m.answer(nxt[0])
-        return
-    if l["stage"] == "confirm":
-        await m.answer("Здравствуйте! Вернёмся к вашей заявке.")
-        await m.answer(confirm_text(l))
-        return
-    await m.answer("Здравствуйте! Вижу, остановились на середине — продолжим с этого места.")
+    await m.answer("Здравствуйте! Продолжим с того места, где остановились.")
     await m.answer(C.ASK.get(l["stage"], C.ASK["country"]))
 
 @dp.message(Command("sim"))
@@ -522,7 +544,7 @@ async def on_contact(m: Message):
     db.save(l)
     db.rescore(l)
     await m.answer("Записала номер.", reply_markup=ReplyKeyboardRemove())
-    await send_all(m, next_stage(l))
+    await send_all(m, advance(l))
 
 @dp.message(F.voice)
 async def on_voice(m: Message):
