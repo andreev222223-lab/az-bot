@@ -1,9 +1,9 @@
-"""kb_seed.py — сборка стартовой базы знаний.
+"""kb_seed.py — загрузчик заготовки базы знаний из kb_seed.json.
 
-Текстов здесь нет: kb_seed.json хранит только q / src / keys / note,
-ответ берётся из config.TXT по ключу src. Источник формулировок — config.py.
+Ответ берётся из поля a. Если a нет, но есть src — из config.TXT по этому ключу.
 """
 import json
+import logging
 import os
 
 import config as C
@@ -15,16 +15,23 @@ def load():
     try:
         with open(_PATH, encoding="utf-8") as f:
             data = json.load(f)
-    except Exception:
+    except Exception as e:
+        logging.error("kb_seed: не прочитал %s: %s", _PATH, e)
         return []
     out = []
     for x in data:
         if not isinstance(x, dict) or not x.get("q"):
             continue
-        a = (C.TXT.get(x.get("src") or "") or "").strip()
+        a = (x.get("a") or "").strip()
+        src = (x.get("src") or "").strip()
+        if not a and src:
+            a = (C.TXT.get(src) or "").strip()
         if not a:
+            logging.warning("kb_seed: пустой ответ у записи %r", x.get("q"))
             continue
         out.append({"q": x["q"], "a": a, "keys": x.get("keys") or "", "note": x.get("note") or ""})
+    if not out:
+        logging.error("kb_seed: разобрано 0 записей — проверь %s", _PATH)
     return out
 
 
