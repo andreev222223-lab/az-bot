@@ -58,7 +58,6 @@ GEOP = [("LT", re.compile(r"литв|вильнюс|каунас|regitra|рег�
 NEGW = re.compile(r"не |нет |нема|кроме |без ", re.I)
 
 PAUSE = re.compile(r"передума|позже|потом|не сейчас|не готов|подождём|подождем|отлож", re.I)
-CALLQ = re.compile(r"не удобно говорить|неудобно говорить|хочу тут|хочу здесь|напишите здесь|перезвон|не могу говорить", re.I)
 INFO = re.compile(r"больше узнать|что входит|подробнее|как это работает|расскаж|что за", re.I)
 REFUND = re.compile(r"возврат|вернёте|вернете|деньги обратно|вернуть", re.I)
 FRIEND = re.compile(r"друг|жена|муж|вдвоём|вдвоем|вместе|брат|сестр|сын|дочь|знаком|два человека|нас двое", re.I)
@@ -69,7 +68,6 @@ NOEXAM = re.compile(r"без экзамен|не сдавать|экзамены
 REQS = re.compile(r"реквизит|куда платить|счёт|счет|iban|карту пришлите", re.I)
 REGISTRY = re.compile(r"проверьте|проверить можно|regitra|регитр|проб[её]рк|база", re.I)
 SCAM = re.compile(r"кинет|обман|лохотрон|развод|мошенн|доверять|не верю", re.I)
-OFFENCE = re.compile(r"откаж|отказ|лишен|лишён|штраф|нарушен", re.I)
 MED = re.compile(r"медкомис|мед ?справк|врач|психотест|психо", re.I)
 DOCSQ = re.compile(r"какие документ|документы|список документ", re.I)
 CONTRACT = re.compile(r"договор", re.I)
@@ -84,19 +82,29 @@ YES = re.compile(r"^\s*(да|ага|верно|всё верно|все верн
 NOPE = re.compile(r"^\s*(нет|неа|не верно|неверно|не так)\b", re.I)
 GREET = re.compile(r"^\s*(привет|здравствуй|здорово|добрый|хай|доброе|вітаю|привіт)", re.I)
 THANKS = re.compile(r"спасибо|благодар|спс|дякую", re.I)
-HANDOFF = re.compile(r"менеджер|человек[ау]?|позовите|соедините|оператор", re.I)
+HANDOFF = re.compile(r"менеджер|живой человек|позовите|соедините|оператор|перезвон", re.I)
 RESTART = re.compile(r"заново|с начала|сброс|другой клиент|спочатку", re.I)
 
 FIELDS = ("country", "basis", "has", "cats", "age", "exp", "target", "geo", "phone")
-ONB = ("country", "basis", "has", "cats", "age", "exp", "target", "geo")
 RATE, FLOOD_SAID = {}, {}
 
 ACK = {"country": "Записала.", "basis": "Поняла.", "has": "Приняла.",
-       "age": "Приняла.", "exp": "Поняла.", "target": "Записала.",
+       "cats": "Поняла.", "age": "Приняла.", "exp": "Поняла.", "target": "Записала.",
        "geo": "Записала.", "phone": "Записала номер."}
 
-LOCKS = {}
-SEEN = {}
+WARN21 = "Учтите: на C и D берут с 21. Можно сначала B, потом профессиональную — так быстрее."
+
+ORDER = C.ORDER
+
+ENUM_COUNTRY = {"PL", "DE", "LT", "RO", "MD", "UA", "BY", "KZ", "RU", "OTHER"}
+ENUM_BASIS = {"vng", "pobyt", "cit", "par", "rez", "other"}
+ENUM_CATS = {"A", "B", "C", "D", "CE", "B,C"}
+ENUM_GEO = {"PL", "LT", "RO", "DE"}
+ALLOWED = {"country": {"country", "geo"}, "basis": {"basis"}, "has": {"has", "cats"},
+           "cats": {"cats", "has"}, "age": {"age"}, "exp": {"exp"},
+           "target": {"target", "geo"}, "geo": {"geo"}, "phone": {"phone"}}
+
+LOCKS, SEEN = {}, {}
 SEEN_TTL = 600
 
 
@@ -120,6 +128,7 @@ def mark(uid, mid):
             box.pop(k, None)
     box[mid] = now
 
+
 def dedupe_reply(uid, texts):
     if not texts:
         return texts
@@ -132,24 +141,11 @@ def dedupe_reply(uid, texts):
         if (r.get("who") or "") in ("b", "bot"):
             last = (r.get("txt") or "").strip()
             break
-    if last and texts[-1].strip() == last:
-        return texts[:-1] + ["Не расслышала — " + texts[-1].strip()]
-    return texts
+    if not last or texts[-1].strip() != last:
+        return texts
+    tail = texts[-1].strip().split("\n\n")[-1]
+    return texts[:-1] + ["Не расслышала — " + tail]
 
-WARN21 = "Учтите: на C и D берут с 21. Можно сначала B, потом профессиональную — так быстрее."
-HARD_INTENT = {"price", "scam", "refund", "registry", "exchange", "noexam", "reqs",
-               "guarantee", "paystage", "terms", "friend", "referral", "pause"}
-
-ORDER = ["country", "basis", "has", "cats", "age", "exp", "target", "geo",
-         "confirm", "price", "ask", "commit", "phone", "docs", "done"]
-
-ENUM_COUNTRY = {"PL", "DE", "LT", "RO", "MD", "UA", "BY", "KZ", "RU", "OTHER"}
-ENUM_BASIS = {"vng", "pobyt", "cit", "par", "rez", "other"}
-ENUM_CATS = {"A", "B", "C", "D", "CE", "B,C"}
-ENUM_GEO = {"PL", "LT", "RO", "DE"}
-ALLOWED = {"country": {"country", "geo"}, "basis": {"basis"}, "has": {"has", "cats"},
-           "cats": {"cats", "has"}, "age": {"age"}, "exp": {"exp"},
-           "target": {"target", "geo"}, "geo": {"geo"}, "phone": {"phone"}}
 
 def clean(got):
     out = {}
@@ -185,6 +181,7 @@ def clean(got):
             out["phone"] = d
     return out
 
+
 def rl(uid):
     now = time.time()
     b = RATE.setdefault(uid, [0, now, 0.0])
@@ -199,11 +196,14 @@ def rl(uid):
     b[2] = now
     return None
 
+
 def lbl(f, v):
     return (C.LAB.get(f) or {}).get(v, v) or "—"
 
+
 def prof(l):
     return bool(l.get("cats")) and bool(re.search(r"C|D", l["cats"]))
+
 
 def cats_from(t):
     if PAIR.search(t):
@@ -232,6 +232,7 @@ def cats_from(t):
     if pos:
         return pos[0][0]
     return hits[0][0] if hits else None
+
 
 def parse(l, t):
     ov = bool(l["fix"])
@@ -286,6 +287,7 @@ def parse(l, t):
             l["phone"] = re.sub(r"[^\d+]", "", m.group(1))
     l["fix"] = 0
 
+
 def confirm_text(l):
     rows = [("страна проживания", "country"), ("статус", "basis"), ("права", "has"),
             ("категория", "cats"), ("возраст", "age"), ("стаж", "exp"),
@@ -298,6 +300,7 @@ def confirm_text(l):
     out += ["", "Всё верно?"]
     return "\n".join(out)
 
+
 def price_text(l):
     c = l["geo"] or l["country"]
     p = C.PRICE.get(c, C.PRICE["OTHER"])
@@ -308,6 +311,7 @@ def price_text(l):
     if prof(l):
         s += " Профессиональная категория считается отдельно, от 6500 € по Германии."
     return s
+
 
 def advance(l):
     cur = l["stage"]
@@ -341,6 +345,7 @@ def advance(l):
     l["stage"] = "done"
     return []
 
+
 def stage_hit(l, t):
     s = l["stage"]
     if s == "country":
@@ -355,6 +360,7 @@ def stage_hit(l, t):
         return any(rx.search(t) for _, rx in GEOP)
     return False
 
+
 async def answer(l, t):
     low = t.lower().strip()
     uid = l["uid"]
@@ -367,7 +373,8 @@ async def answer(l, t):
         return [C.TXT["greet"] + "\n\n" + C.ASK["country"]]
 
     if THANKS.search(low):
-        return ["Пожалуйста." + (("\n\n" + C.ASK[cur]) if cur in C.ASK else "")]
+        nxt = C.ASK.get(cur)
+        return ["Пожалуйста." + (("\n\n" + nxt) if nxt else "")]
 
     if RESTART.search(low):
         db.reset(uid)
@@ -383,20 +390,26 @@ async def answer(l, t):
     found = {k: l[k] for k in FIELDS if l[k] != before[k]}
     hit = bool(found) or stage_hit(l, t)
 
-    q = None
+    nxt = []
     if hit:
         l["miss"] = 0
-        q = advance(l)
+        nxt = advance(l)
     else:
-        q = C.ASK.get(cur)
+        q0 = C.ASK.get(cur)
+        if q0:
+            nxt = [q0]
 
-    back = ("\n\n" + q) if q else ""
+    back = ("\n\n" + "\n\n".join(nxt)) if nxt else ""
     warn = ""
     if l["age"] is not None and l["age"] < 21 and prof(l):
         warn = WARN21
     facts = ""
     if l["price_sent"]:
         facts = price_text(l)
+
+    if cur == "commit" and (YES.search(low) or READY.search(low)):
+        l["stage"] = "phone"
+        return [C.ASK["phone"]]
 
     if cur == "confirm":
         if NOPE.search(low) or re.search(r"не верно|исправ", low):
@@ -416,38 +429,50 @@ async def answer(l, t):
         return ["Все три на месте. Передаю менеджеру на проверку — она напишет по договору и оплате."]
 
     if cur == "price" and re.fullmatch(r"\s*\d{3,5}\s*", low):
-        return ["Да, " + low.strip() + " — это полная сумма, больше ничего." + back]
+        return ["Да, " + low.strip() + " — это полная сумма, больше ничего."]
 
     skip_topics = bool(found) and len(low) <= 25
     tl = "" if skip_topics else low
 
     if tl:
         if INFO.search(tl) and cur not in ("confirm", "docs", "done"):
+            l["miss"] = 0
             return [C.TXT["value"] + back]
         if PRICEQ.search(tl) and not l["price_sent"] and cur not in ("ask", "commit", "confirm", "docs", "done"):
             l["price_sent"] = 1
+            l["miss"] = 0
             return [price_text(l) + back]
-        for k, rx in HARD_INTENT:
+        for k, rx in (("scam", SCAM), ("refund", REFUND), ("registry", REGISTRY),
+                      ("exchange", EXCHANGE), ("orig", ORIG), ("noexam", NOEXAM),
+                      ("reqs", REQS), ("guarantee", GUARANTEE), ("paystage", PAYSTAGE),
+                      ("med", MED), ("contract", CONTRACT), ("docsq", DOCSQ), ("pause", PAUSE)):
             if rx.search(tl):
+                l["miss"] = 0
                 return [C.TXT[k] + back]
         if FRIEND.search(tl) and cur != "country":
+            l["miss"] = 0
             return [C.TXT["friend"] + back]
         if REFERRAL.search(tl):
+            l["miss"] = 0
             return [C.TXT["referral"] + back]
         if TERMS.search(tl) and not PRICEQ.search(tl):
+            l["miss"] = 0
             return [C.TXT["terms"] + back]
         if CATLIKE.search(tl) and cur == "cats" and not l["cats"] and not cats_from(tl):
+            l["miss"] = 0
             return [C.TXT["cats"] + back]
         kb = db.kb_find(tl)
         if kb:
+            l["miss"] = 0
             return [kb + back]
         if METAQ.search(tl) or DUNNO.search(tl):
+            l["miss"] = 0
             return [C.META.get(cur, "Уточню у менеджера.") + back]
 
     if hit:
         parts = [x for x in (warn, C.ACK.get(cur, "")) if x]
-        if q:
-            parts.append(q)
+        if nxt:
+            parts.extend(nxt)
         return ["\n\n".join(parts)] if parts else [C.ASK.get(cur, "")]
 
     if (C.VENICE_KEY and cur not in ("confirm", "docs", "price", "done", "handoff")
@@ -458,25 +483,24 @@ async def answer(l, t):
             await bot.send_chat_action(uid, "typing")
         except Exception:
             pass
-        got = await ai.turn(t, l, {}, q, facts, hist, empties)
+        got = await ai.turn(t, l, {}, C.ASK.get(cur), facts, hist, empties)
+        got = clean(got or {})
         if got:
-            for f in FIELDS:
-                v = got.get(f)
-                if v not in (None, "") and not l[f] and f in ALLOWED.get(cur, ()):
+            for f, v in got.items():
+                if not l.get(f) and f in ALLOWED.get(cur, ()):
                     l[f] = v
-            nxt = got.get("next")
-            if nxt in FIELDS and not l[nxt] and nxt in ALLOWED.get(cur, ()):
-                q = C.ASK.get(nxt) or q
             rep = (got.get("reply") or "").strip()
             if rep:
                 l["miss"] = 0
-                return [rep + (("\n\n" + q) if q else "")]
+                return [rep + back]
 
     l["miss"] += 1
     if l["miss"] >= 3:
         l["stage"] = "handoff"
         return ["__handoff__"]
-    return [C.META.get(cur, "") + back]
+    m0 = C.META.get(cur, "")
+    return [(m0 + back) if m0 else (back.strip() or C.ASK.get(cur, ""))]
+
 
 def card(l):
     rows = [("ID", l["uid"]), ("Имя", l.get("name")), ("Юзер", l.get("uname")),
@@ -488,6 +512,7 @@ def card(l):
             ("оформление", lbl("geo", l["geo"]) if l["geo"] else None), ("телефон", l.get("phone"))]
     return "ЛИД\n" + "\n".join(str(a) + ": " + str(b) for a, b in rows if b not in (None, ""))
 
+
 bot = Bot(C.BOT_TOKEN, default=DefaultBotProperties(parse_mode=None))
 dp = Dispatcher()
 
@@ -495,10 +520,12 @@ phone_kb = ReplyKeyboardMarkup(
     keyboard=[[KeyboardButton(text="Отправить номер", request_contact=True)]],
     resize_keyboard=True, one_time_keyboard=True)
 
+
 async def send_all(m, texts, markup=None):
     for i, t in enumerate(texts):
         await m.answer(t, reply_markup=markup if i == len(texts) - 1 else None)
         await asyncio.sleep(0.3)
+
 
 async def do_handoff(m, l):
     l["stage"] = "handoff"
@@ -508,6 +535,7 @@ async def do_handoff(m, l):
     except Exception as e:
         logging.warning("handoff: %s", e)
     await m.answer("Передаю менеджеру — она свяжется и подтвердит детали.")
+
 
 @dp.message(Command("debug"))
 async def on_debug(m: Message):
@@ -520,18 +548,20 @@ async def on_debug(m: Message):
                    " status=" + str(l["status"]) + " until=" + str(l["human_until"]) +
                    " sim=" + str(l["sim"]))
 
+
 async def save_photo(m, uid):
     if (m.photo[-1].file_size or 0) > 12 * 1024 * 1024:
         return None
-    d = "/data/files/" + str(uid)
+    d = os.path.join(C.DATA_DIR, "files", str(uid))
     os.makedirs(d, exist_ok=True)
     f = await bot.get_file(m.photo[-1].file_id)
     raw = await bot.download_file(f.file_path)
     img = Image.open(raw).convert("RGB")
     img.thumbnail((1600, 1600))
-    path = d + "/" + str(int(time.time())) + ".jpg"
+    path = os.path.join(d, str(int(time.time())) + ".jpg")
     img.save(path, "JPEG", quality=75, optimize=True)
     return path
+
 
 @dp.message(CommandStart())
 async def on_start(m: Message):
@@ -554,6 +584,7 @@ async def on_start(m: Message):
     await m.answer("Здравствуйте! Продолжим с того места, где остановились.")
     await m.answer(C.ASK.get(l["stage"], C.ASK["country"]))
 
+
 @dp.message(Command("sim"))
 async def on_sim(m: Message):
     if m.from_user.id != C.OWNER_ID:
@@ -561,6 +592,7 @@ async def on_sim(m: Message):
     db.get(m.from_user.id)
     db.reset(m.from_user.id, sim=1)
     await m.answer("Режим теста. " + C.ASK["country"])
+
 
 @dp.message(Command("reset"))
 async def on_reset(m: Message):
@@ -573,9 +605,11 @@ async def on_reset(m: Message):
     FLOOD_SAID.pop(m.from_user.id, None)
     await m.answer("Сброшено. " + C.ASK["country"])
 
+
 @dp.message(Command("id"))
 async def on_id(m: Message):
     await m.answer(str(m.chat.id))
+
 
 @dp.message(Command("leads"))
 async def on_leads(m: Message):
@@ -584,6 +618,7 @@ async def on_leads(m: Message):
     rows = db.fresh()
     await m.answer("\n".join(str(r["uid"]) + " · " + str(r["stage"]) + " · " + (r.get("uname") or "—")
                              for r in rows) or "Пусто.")
+
 
 @dp.message(Command("card"))
 async def on_card(m: Message):
@@ -594,6 +629,7 @@ async def on_card(m: Message):
         await m.answer("Формат: /card 123456")
         return
     await m.answer(card(db.get(int(p[1]))))
+
 
 @dp.message(F.photo)
 async def on_photo(m: Message):
@@ -614,6 +650,7 @@ async def on_photo(m: Message):
     await m.answer("Все три на месте. Передаю менеджеру на проверку — она напишет по договору и оплате.")
     await do_handoff(m, l)
 
+
 @dp.message(F.contact)
 async def on_contact(m: Message):
     l = db.get(m.from_user.id)
@@ -626,9 +663,11 @@ async def on_contact(m: Message):
     await m.answer("Записала номер.", reply_markup=ReplyKeyboardRemove())
     await send_all(m, advance(l))
 
+
 @dp.message(F.voice)
 async def on_voice(m: Message):
     await m.answer(C.TXT["voice"])
+
 
 @dp.message(F.text)
 async def on_text(m: Message):
@@ -651,18 +690,20 @@ async def on_text(m: Message):
         db.log(uid, "u", m.text)
         try:
             texts = await answer(l, m.text)
-        except Exception as e:
+        except Exception:
             logging.exception("answer failed uid=%s", uid)
             if uid == C.OWNER_ID:
                 import traceback
                 texts = ["ERR " + traceback.format_exc()[-700:]]
             else:
                 texts = ["Секунду, уточню и вернусь."]
+        texts = dedupe_reply(uid, texts)
         db.save(l)
         if texts == ["__handoff__"]:
             await do_handoff(m, l)
             return
-        await send_all(m, texts)
+        await send_all(m, texts, phone_kb if l["stage"] == "phone" else None)
+
 
 @dp.errors()
 async def on_error(event: ErrorEvent):
@@ -673,6 +714,7 @@ async def on_error(event: ErrorEvent):
         pass
     return True
 
+
 async def daily_backup():
     while True:
         await asyncio.sleep(86400)
@@ -680,6 +722,7 @@ async def daily_backup():
             logging.info("backup: %s", db.backup())
         except Exception as e:
             logging.warning("backup: %s", e)
+
 
 async def weekly_backup():
     while True:
@@ -690,10 +733,12 @@ async def weekly_backup():
         except Exception as e:
             logging.warning("offsite: %s", e)
 
+
 async def heartbeat():
     while True:
         db.set_meta("hb", int(time.time()))
         await asyncio.sleep(300)
+
 
 async def alive_ping():
     while True:
@@ -702,6 +747,7 @@ async def alive_ping():
             await bot.send_message(C.OWNER_ID, "Работаю. Лидов в работе: " + str(len(db.fresh())))
         except Exception as e:
             logging.warning("ping: %s", e)
+
 
 async def main():
     db.init()
@@ -718,6 +764,7 @@ async def main():
         pass
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
+
 
 if __name__ == "__main__":
     asyncio.run(main())
