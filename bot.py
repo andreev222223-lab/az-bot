@@ -59,6 +59,7 @@ NEGW = re.compile(r"не |нет |нема|кроме |без ", re.I)
 
 PAUSE = re.compile(r"передума|позже|потом|не сейчас|не готов|подождём|подождем|отлож", re.I)
 CALLQ = re.compile(r"не удобно говорить|неудобно говорить|хочу тут|хочу здесь|напишите здесь|перезвон|не могу говорить", re.I)
+INFO = re.compile(r"больше узнать|что входит|подробнее|как это работает|расскаж|что за", re.I)
 REFUND = re.compile(r"возврат|вернёте|вернете|деньги обратно|вернуть", re.I)
 FRIEND = re.compile(r"друг|жена|муж|вдвоём|вдвоем|вместе|брат|сестр|сын|дочь|знаком|два человека|нас двое", re.I)
 REFERRAL = re.compile(r"реферал|партнёрк|партнерк|приведу|бонус за", re.I)
@@ -98,7 +99,7 @@ HARD_INTENT = {"price", "scam", "refund", "registry", "exchange", "noexam", "req
                "guarantee", "paystage", "terms", "friend", "referral", "pause"}
 
 ORDER = ["country", "basis", "has", "cats", "age", "exp", "target", "geo",
-         "confirm", "price", "ask", "phone", "docs", "done"]
+         "confirm", "price", "ask", "commit", "phone", "docs", "done"]
 
 ENUM_COUNTRY = {"PL", "DE", "LT", "RO", "MD", "UA", "BY", "KZ", "RU", "OTHER"}
 ENUM_BASIS = {"vng", "pobyt", "cit", "par", "rez", "other"}
@@ -287,7 +288,7 @@ def advance(l):
             return [confirm_text(l)]
         if s == "price":
             l["price_sent"] = 1
-            return [price_text(l)]
+            return [C.TXT["value"], price_text(l)]
         if s == "ask":
             return [C.ASK["ask"]]
         if s == "docs":
@@ -349,12 +350,14 @@ async def answer(l, t):
         logging.info("hit uid=%s %s", l["uid"], ",".join(found))
 
     q = None
-    if hit:
-        l["miss"] = 0
-        if cur == "confirm":
-            q = confirm_text(l)
-        elif cur not in ("docs", "done"):
+    if cur == "confirm" and hit:
+        q = confirm_text(l)
+    elif cur in FIELDS:
+        if hit or l.get(cur) not in (None, ""):
+            l["miss"] = 0
             q = advance(l)[0]
+        else:
+            q = C.ASK[cur]
 
     if cur == "confirm" and hit:
         back = "\n\n" + q
@@ -373,11 +376,19 @@ async def answer(l, t):
         if YES.search(low):
             l["price_sent"] = 1
             l["stage"] = "ask"
-            return [price_text(l), C.ASK["ask"]]
+            return [C.TXT["value"], price_text(l), C.ASK["ask"]]
 
     if cur == "ask" and (READY.search(low) or YES.search(low)) and not PRICEQ.search(low):
-        l["stage"] = "phone"
-        return ["Отлично. " + C.ASK["phone"]]
+        l["stage"] = "commit"
+        return [C.ASK["commit"]]
+
+    if cur == "commit":
+        if NOPE.search(low):
+            l["stage"] = "ask"
+            return ["Поняла. Что ещё смущает?"]
+        if YES.search(low) or READY.search(low):
+            l["stage"] = "phone"
+            return ["Отлично. " + C.ASK["phone"]]
 
     if cur == "docs" and re.search(r"фото|паспорт|прописк|мельдун|права", low):
         l["docs"] += 1
@@ -386,8 +397,11 @@ async def answer(l, t):
         l["stage"] = "done"
         return ["Все три на месте. Передаю менеджеру на проверку — она напишет по договору и оплате."]
 
-    if PRICEQ.search(low) and not l["price_sent"] and cur not in ("ask", "confirm", "docs", "done"):
-        return ["Коротко: " + price_text(l) + back]
+    if INFO.search(low) and cur not in ("confirm", "docs", "done"):
+        return [C.TXT["value"] + back]
+
+    if PRICEQ.search(low) and not l["price_sent"] and cur not in ("ask", "commit", "confirm", "docs", "done"):
+        return ["Входит школа, экзамен через доверенное лицо, оформление и доставка. " + price_text(l) + back]
 
     for rx, key in [(REFUND, "refund"), (EXCHANGE, "exchange"), (ORIG, "orig"),
                     (NOEXAM, "noexam"), (REQS, "reqs"), (REGISTRY, "registry"), (SCAM, "scam"),
@@ -418,7 +432,8 @@ async def answer(l, t):
         except Exception:
             pass
         hist = ai.history(l["uid"], skip_last=True)
-        got = await ai.turn(t, l, found, q or "", facts, hist)
+        empties = [f for f in FIELDS if l.get(f) in (None, "")]
+        got = await ai.turn(t, l, found, q or C.ASK.get(cur, C.ASK["ask"]), facts, hist, empties)
         logging.info("ai uid=%s conf=%s", l["uid"], (got or {}).get("conf"))
         if got:
             if got.get("conf", 0) >= 0.55:
@@ -431,6 +446,14 @@ async def answer(l, t):
                             l["miss"] = 0
                             q = advance(l)[0]
                             back = ("\n\n" + q) if (cur in ONB and q) else ""
+            nxt = got.get("next")
+            if isinstance(nxt, str) and nxt in FIELDS and l.get(nxt) in (None, "") and nxt != cur:
+                l["stage"] = nxt
+                q = C.ASK[nxt]
+                back = "\n\n" + q
+            elif hit:
+                q = advance(l)[0]
+                back = ("\n\n" + q) if q else ""
             it = got.get("intent")
             prefer_field = bool(found) and len(low) <= 8
             if it and it in HARD_INTENT and it in C.TXT and not prefer_field:
