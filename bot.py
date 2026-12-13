@@ -449,6 +449,30 @@ def step_regex(cur, t):
     return None
 
 
+def last_bot_texts(uid, n=3):
+    try:
+        rows = [r.get("txt") or "" for r in db.transcript(uid) if (r.get("who") or "") in ("b", "bot")]
+        return rows[-n:]
+    except Exception:
+        return []
+
+
+def follow_up(uid, back):
+    """Не повторяем вопрос шага после каждого ответа:
+    1-й раз — полностью, 2-й — коротко (только сам вопрос), дальше — не повторяем."""
+    q = (back or "").strip()
+    if not q:
+        return ""
+    m = re.search(r"[^.?!\n]*\?", q)
+    short = m.group(0).strip() if m else q
+    seen_n = sum(1 for t in last_bot_texts(uid) if short in t)
+    if seen_n == 0:
+        return q
+    if seen_n == 1:
+        return short
+    return ""
+
+
 def overlaps(a, b, k=0.4):
     """Ответ модели повторяет готовый текст? (доля общих слов от 4 букв)"""
     wa = set(re.findall(r"\w{4,}", (a or "").lower()))
@@ -687,8 +711,9 @@ async def answer(l, t):
             ans = "Хороший вопрос — уточню у менеджера и вернусь с ответом."
         if ans:
             parts = [x for x in (pre, ack, ans) if x]
-            if back:
-                parts.append(back.strip())
+            fu = follow_up(uid, back) if not ack else back.strip()
+            if fu:
+                parts.append(fu)
             l["miss"] = 0
             return ["\n\n".join(parts)]
 
@@ -700,7 +725,8 @@ async def answer(l, t):
 
     if reply and "?" not in reply and not SAFE_REPLY.search(reply):
         l["miss"] = 0
-        return [reply + back]
+        fu = follow_up(uid, back)
+        return [reply + ("\n\n" + fu if fu else "")]
 
     l["miss"] = (l["miss"] or 0) + 1
     if l["miss"] >= 3:
