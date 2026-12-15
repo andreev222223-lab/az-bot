@@ -939,8 +939,7 @@ async def on_ai(m: Message):
 
 @dp.message(Command("sim"))
 async def on_sim(m: Message):
-    if m.from_user.id != C.OWNER_ID:
-        return
+    """Тестовый режим: пометить лид sim=1, чтобы заявка ушла с префиксом ТЕСТ."""
     db.get(m.from_user.id)
     await say(m, "Режим теста.")
     await start_hello(m, m.from_user.id, sim=1)
@@ -948,14 +947,15 @@ async def on_sim(m: Message):
 
 @dp.message(Command("reset"))
 async def on_reset(m: Message):
-    if m.from_user.id != C.OWNER_ID:
-        return
-    db.get(m.from_user.id)
-    db.reset(m.from_user.id, sim=0)
-    RATE.pop(m.from_user.id, None)
-    FLOOD_SAID.pop(m.from_user.id, None)
+    """Перезапуск диалога. Флаг теста сохраняется, чтобы тестер не выпадал из режима."""
+    uid = m.from_user.id
+    l = db.get(uid)
+    sim = l.get("sim") or 0
+    db.reset(uid, sim=sim)
+    RATE.pop(uid, None)
+    FLOOD_SAID.pop(uid, None)
     await say(m, "Сброшено.")
-    await start_hello(m, m.from_user.id, sim=0)
+    await start_hello(m, uid, sim=sim)
 
 
 @dp.message(Command("id"))
