@@ -95,6 +95,38 @@ SAFE_REPLY = re.compile(r"\d|€|евро|eur|гарант|бесплатн|ск
 TAKEME = re.compile(r"без разниц|где скаж|решай|не важно|неважно|люб(ая|ую|ое)|сами реш|на ваше усмотр", re.I)
 RESTART = re.compile(r"начать заново|начн[её]м заново|с начала|другой клиент|спочатку", re.I)
 
+# тема вопроса без LLM: регэкспы, которые раньше лежали без дела
+TOPIC_RX = [
+    ("price", PRICEQ),
+    ("diff", re.compile(r"разниц|почему дороже|где дешевле|дешевле всего", re.I)),
+    ("scam", SCAM),
+    ("refund", REFUND),
+    ("noexam", NOEXAM),
+    ("orig", ORIG),
+    ("registry", REGISTRY),
+    ("exchange", EXCHANGE),
+    ("guarantee", GUARANTEE),
+    ("med", MED),
+    ("contract", CONTRACT),
+    ("paystage", PAYSTAGE),
+    ("payhow", re.compile(r"как платить|куда платить|на карту|переводом|способы оплаты", re.I)),
+    ("reqs", REQS),
+    ("docsq", DOCSQ),
+    ("terms", TERMS),
+    ("hours", re.compile(r"во сколько|до скольки|режим работ|график работ|часы работ|в какое время|выходн", re.I)),
+    ("call", re.compile(r"позвон|созвон|по телефону|голосом|набер", re.I)),
+    ("who", re.compile(r"кто вы|кто такие|что за (фирм|контор|компан)|есть офис|ваш офис", re.I)),
+    ("kids", re.compile(r"ребён|ребен|дет(и|ям|ей|ский)|подрост|сын|дочь|дочер", re.I)),
+    ("friend", FRIEND),
+    ("referral", REFERRAL),
+    ("lang", re.compile(r"на русском|по-русски|какой язык", re.I)),
+    ("included", re.compile(r"что входит|что включ", re.I)),
+    ("eu", re.compile(r"в европе|по европе|в других странах", re.I)),
+    ("stazh", re.compile(r"стаж", re.I)),
+    ("fail", re.compile(r"не сдам|если не сдаст", re.I)),
+    ("value", re.compile(r"что я получа|какие права", re.I)),
+]
+
 FIELDS = ("country", "basis", "has", "lic", "cats", "age", "exp", "target", "geo", "phone")
 RATE, FLOOD_SAID = {}, {}
 
@@ -103,6 +135,25 @@ ACK = {"country": "Записала.", "basis": "Поняла.", "has": "При�
        "geo": "Записала.", "phone": "Записала номер."}
 
 WARN21 = "Учтите: на C и D берут с 21. Можно сначала B, потом профессиональную — так быстрее."
+
+
+def warn21(l):
+    """Категория C или D при возрасте меньше 21: предупредить один раз, но не блокировать."""
+    try:
+        age = int(l.get("age") or 0)
+    except (TypeError, ValueError):
+        return False
+    if not age or age >= 21:
+        return False
+    return bool(re.search(r"[CD]", str(l.get("cats") or "")))
+
+
+def topic_of(t):
+    for name, rx in TOPIC_RX:
+        if rx.search(t):
+            return name
+    return None
+
 
 ORDER = list(C.ORDER)
 if "lic" not in ORDER and "has" in ORDER:            # страна текущих прав — сразу после «права есть?»
@@ -518,7 +569,7 @@ async def reply_to_question(l, question, topic, low, hist):
     ans = await ai.answer(question, l, facts, hist)
     if not numbers_ok(ans, facts):
         logging.warning("answer: invented numbers: %s", ans)
-        ans = "Уточню у менеджера и вернусь с точным ответом."
+        ans = "Уточню у коллеги и вернусь с точным ответом."
     return ans or db.kb_find(low) or ""
 
 
@@ -601,6 +652,9 @@ async def answer(l, t):
     # модель не всегда помечает вопрос — знак «?» надёжнее
     if not question and ("?" in t or QSTART.search(low)) and not (step_done and len(t.split()) <= 2):
         question = t.strip()
+    # тема: от LLM, а если её нет — по регэкспам
+    if not topic and question:
+        topic = topic_of(low)
     hit = bool(found) or (data is None and stage_hit(l, t))
 
     pre = ""
@@ -608,6 +662,9 @@ async def answer(l, t):
         pre = "Пожалуйста."
     elif GREET.search(low) and cur == "country":
         pre = "Здравствуйте!"
+    if warn21(l) and not l.get("warn21_sent"):
+        l["warn21_sent"] = 1
+        pre = (pre + "\n\n" + WARN21) if pre else WARN21
 
     if cur == "confirm" and was_fix:
         return [confirm_text(l)]
@@ -708,7 +765,7 @@ async def answer(l, t):
         ans = await reply_to_question(l, question, topic, low, hist)
         if not ans:
             logging.warning("no answer for question: %r", question)
-            ans = "Хороший вопрос — уточню у менеджера и вернусь с ответом."
+            ans = "Хороший вопрос — уточню у коллеги и вернусь с ответом."
         if ans:
             parts = [x for x in (pre, ack, ans) if x]
             fu = follow_up(uid, back) if not ack else back.strip()
@@ -815,7 +872,8 @@ async def do_handoff(m, l):
     l["human_until"] = int(time.time()) + 24 * 3600
     db.save(l)
     try:
-        await bot.send_message(C.MANAGER_CHAT_ID or C.OWNER_ID, card(l))
+        await bot.send_message(C.MANAGER_CHAT_ID or C.OWNER_ID,
+                               ("ТЕСТ · " if l.get("sim") else "") + card(l))
     except Exception as e:
         logging.warning("handoff: %s", e)
     await say(m, "Передаю менеджеру — она свяжется и подтвердит детали.")
@@ -829,6 +887,7 @@ async def on_debug(m: Message):
     await m.answer("stage=" + str(l["stage"]) + " country=" + str(l["country"]) +
                    " has=" + str(l["has"]) + " cats=" + str(l["cats"]) + " geo=" + str(l["geo"]) +
                    " miss=" + str(l["miss"]) + " fix=" + str(l["fix"]) +
+                   " w21=" + str(l.get("warn21_sent")) +
                    " status=" + str(l["status"]) + " until=" + str(l["human_until"]) +
                    " sim=" + str(l["sim"]))
 
