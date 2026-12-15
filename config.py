@@ -3,7 +3,8 @@ import os
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)
-MANAGER_CHAT_ID = int(os.getenv("MANAGER_CHAT_ID", "0") or 0)
+# группа для заявок менеджеру («тест чат»); перед живым трафиком заменить на рабочую
+MANAGER_CHAT_ID = int(os.getenv("MANAGER_CHAT_ID", "-1005955751951") or 0)
 ADMIN_USER = os.getenv("ADMIN_USER", "admin")
 ADMIN_PASS = os.getenv("ADMIN_PASS", "")
 
