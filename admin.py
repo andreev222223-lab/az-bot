@@ -299,6 +299,7 @@ ICONS = {
     "tg": '<path d="M21 4 3 11l6 2 2 6 3-4 5 4z"/><path d="m9 13 8-6"/>',
     "copy": '<rect x="8" y="8" width="12" height="12" rx="1.5"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>',
     "price": '<path d="M3 12V4.5A1.5 1.5 0 0 1 4.5 3H12l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.4"/>',
+    "logs": '<path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/>',
     "bell": '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
 }
 
@@ -513,6 +514,20 @@ body:has(.bulk.on) .page{padding-bottom:80px}.bulk span{margin-right:auto}.bulk 
 .tag.pr{border-color:#f0c48a;color:#b4691d;background:#fff7ec}
 .err{background:#fde8e8;color:#b84747;border:1px solid #f3c2c2;border-radius:2px;padding:10px 14px;margin-bottom:14px;font-size:14px}
 code.k{background:#eef1f3;border-radius:2px;padding:1px 5px;font-size:12.5px}
+/* журнал */
+.lg{width:100%;border-collapse:collapse;font-size:13.5px;background:#fff}
+.lg td{padding:8px 12px;border-bottom:1px solid #eceeef;vertical-align:top}
+.lg tr:hover td{background:#f7f8f9}
+.lg .t{white-space:nowrap;color:#92989b;font-size:12.5px;width:110px}
+.lg .w{white-space:nowrap;width:170px}
+.lg .x{white-space:pre-wrap;word-break:break-word}
+.who{display:inline-block;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;border-radius:2px;padding:1px 6px}
+.who.u{background:#e8f0fe;color:#2f6bd1}.who.b{background:#eef1f3;color:#4d565e}.who.o{background:#fff1e0;color:#b4691d}
+.lgbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.lgbar select,.lgbar input{height:36px;border:1px solid #d4d5d8;border-radius:3px;padding:0 10px;font:14px "PT Sans",Arial;background:#fff}
+.lgbar label{display:flex;align-items:center;gap:6px;color:#6b7177;font-size:13px;cursor:pointer}
+.sys{display:grid;grid-template-columns:220px 1fr;gap:0;background:#fff;border:1px solid #dbdedf}
+.sys span,.sys b{padding:10px 14px;border-bottom:1px solid #eef0f1;font-size:14px}.sys span{color:#92989b}.sys b{font-weight:400}
 """
 
 KB_DIALOGS = """
@@ -609,7 +624,7 @@ document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',e
 
 def page(title, body, active="", head="", counter="", actions="", search="", views=False):
     nav = [("board", "/", "Сделки"), ("list", "/list", "Список"), ("stats", "/stats", "Аналитика"),
-           ("kb", "/kb", "База знаний"), ("price", "/prices", "Цены"), ("csv", "/export.csv", "Экспорт"), ("backup", "/backup", "Бэкап")]
+           ("kb", "/kb", "База знаний"), ("price", "/prices", "Цены"), ("logs", "/logs", "Журнал"), ("csv", "/export.csv", "Экспорт"), ("backup", "/backup", "Бэкап")]
     nav_html = "".join(
         f'<a href="{u}" class="{"on" if k == active else ""}">{_icon(k)}<span>{t}</span></a>' for k, u, t in nav)
     vt = ""
@@ -1148,6 +1163,140 @@ async def prices_revert(key: str, request: Request, _=Depends(auth)):
     except db.PriceError as e:
         return _back(e)
     return RedirectResponse("/prices?done=revert", status_code=303)
+
+
+# ---------------------------------------------------------------- журнал
+
+LOG_LIMIT = 300
+
+
+def _who_tag(w):
+    w = (w or "").lower()
+    if w in ("u", "user"):
+        return '<span class="who u">клиент</span>'
+    if w in ("b", "bot", "ai", "assistant"):
+        return '<span class="who b">бот</span>'
+    return f'<span class="who o">{_esc(w or "?")}</span>'
+
+
+def _logs_tabs(tab):
+    items = [("dialogs", "Диалоги"), ("changes", "Изменения"), ("system", "Система")]
+    return '<div class="tabs2">' + "".join(
+        f'<a href="/logs?tab={k}" class="{"on" if k == tab else ""}">{t}</a>' for k, t in items) + "</div>"
+
+
+@app.get("/logs", response_class=HTMLResponse)
+def logs(request: Request, _=Depends(auth)):
+    qp = request.query_params
+    tab = qp.get("tab") if qp.get("tab") in ("dialogs", "changes", "system") else "dialogs"
+    c = db.conn()
+    if tab == "dialogs":
+        who = qp.get("who") if qp.get("who") in ("u", "b") else ""
+        q = (qp.get("q") or "").strip()
+        uid = (qp.get("uid") or "").strip()
+        live = qp.get("live") == "1"
+        sql = ("SELECT l.id, l.uid, l.who, l.txt, l.ts, d.name, d.uname, d.phone FROM log l "
+               "LEFT JOIN leads d ON d.uid = l.uid WHERE 1=1")
+        args = []
+        if who == "u":
+            sql += " AND l.who IN ('u','user')"
+        elif who == "b":
+            sql += " AND (l.who IS NULL OR l.who NOT IN ('u','user'))"
+        if uid.isdigit():
+            sql += " AND l.uid = ?"
+            args.append(int(uid))
+        if q:
+            sql += " AND l.txt LIKE ?"
+            args.append("%" + q.replace("%", "").replace("_", "") + "%")
+        sql += " ORDER BY l.id DESC LIMIT %d" % LOG_LIMIT
+        try:
+            rows = [_d(r) for r in c.execute(sql, args)]
+        except sqlite3.OperationalError:
+            rows = []
+        trs = "".join(
+            f'<tr><td class="t">{_esc(_ts(r.get("ts")))}</td>'
+            f'<td class="w"><a href="/lead/{_esc(r.get("uid"))}">{_esc(_who(r))}</a>'
+            + (f'<div class="muted" style="font-size:12px">{_esc(r.get("phone"))}</div>' if _has_phone(r) else "")
+            + f'</td><td style="width:70px">{_who_tag(r.get("who"))}</td><td class="x">{_esc(r.get("txt"))}</td></tr>'
+            for r in rows)
+
+        def o(v, t):
+            return f'<option value="{v}"{" selected" if v == who else ""}>{t}</option>'
+        bar = (f'<form class="lgbar" method="get"><input type="hidden" name="tab" value="dialogs">'
+               f'<select name="who">{o("", "Все сообщения")}{o("u", "Только клиенты")}{o("b", "Только бот")}</select>'
+               f'<input name="q" value="{_esc(q)}" placeholder="Текст содержит…" style="width:240px">'
+               f'<input name="uid" value="{_esc(uid)}" placeholder="id лида" style="width:110px" inputmode="numeric">'
+               f'<label><input type="checkbox" name="live" value="1"{" checked" if live else ""} '
+               f'onchange="this.form.submit()">обновлять каждые 15 с</label>'
+               f'<button class="btn sm blue">Показать</button>'
+               f'<a class="btn sm" href="/logs">Сбросить</a></form>')
+        body = (_logs_tabs(tab) + bar
+                + f'<p class="muted" style="margin:0 0 8px">Последние {LOG_LIMIT} сообщений, новые сверху. '
+                  'Клик по имени — карточка лида с полным диалогом.</p>'
+                + '<div class="box" style="padding:0"><table class="lg">'
+                + (trs or '<tr><td class="muted">Сообщений нет</td></tr>') + '</table></div>')
+        if live:
+            body += '<script>setTimeout(()=>location.reload(),15000)</script>'
+        counter = _n(len(rows), "сообщение", "сообщения", "сообщений")
+    elif tab == "changes":
+        ev = []
+        try:
+            for v in c.execute("SELECT v.kb_id, v.action, v.ts, v.q, v.a, k.a AS now_a FROM kb_versions v "
+                               "LEFT JOIN kb k ON k.id = v.kb_id ORDER BY v.id DESC LIMIT 200"):
+                v = _d(v)
+                what = (f'<a href="/kb#kb{_esc(v["kb_id"])}">запись #{_esc(v["kb_id"])}</a> · {_esc(v.get("q") or "")}')
+                det = ""
+                if v.get("now_a") is not None and v.get("now_a") != v.get("a") and v["action"] in ("edit", "replace", "revert"):
+                    det = (f'<div class="muted" style="font-size:12.5px">было: {_esc((v.get("a") or "")[:160])}</div>'
+                           f'<div style="font-size:12.5px">сейчас: {_esc((v.get("now_a") or "")[:160])}</div>')
+                ev.append((v["ts"] or 0, "База знаний", ACTIONS.get(v["action"], v["action"]), what + det))
+        except sqlite3.OperationalError:
+            pass
+        try:
+            for v in c.execute("SELECT v.key, v.action, v.ts, v.amount, v.currency, p.amount AS na, p.currency AS nc "
+                               "FROM prices_versions v LEFT JOIN prices p ON p.key = v.key ORDER BY v.id DESC LIMIT 200"):
+                v = _d(v)
+                ev.append((v["ts"] or 0, "Цены", PR_ACTIONS.get(v["action"], v["action"]),
+                           f'<code class="k">{{{_esc(v["key"])}}}</code> было {_esc(db.price_fmt(v["amount"], v["currency"]))}'
+                           + (f' · сейчас {_esc(db.price_fmt(v["na"], v["nc"]))}' if v.get("na") is not None else "")))
+        except sqlite3.OperationalError:
+            pass
+        ev.sort(key=lambda e: -e[0])
+        trs = "".join(f'<tr><td class="t">{_esc(_ts(t))}</td><td class="w">{_esc(sec)}</td>'
+                      f'<td style="width:150px"><span class="who o">{_esc(act)}</span></td><td class="x">{what}</td></tr>'
+                      for t, sec, act, what in ev[:300])
+        body = (_logs_tabs(tab) + '<p class="muted" style="margin:0 0 8px">Все правки базы знаний и цен, новые сверху. '
+                'Вернуть старую версию — в самой записи, кнопка «история».</p>'
+                + '<div class="box" style="padding:0"><table class="lg">'
+                + (trs or '<tr><td class="muted">Изменений пока не было</td></tr>') + '</table></div>')
+        counter = _n(len(ev[:300]), "событие", "события", "событий")
+    else:
+        def cnt(sql):
+            try:
+                return c.execute(sql).fetchone()[0]
+            except sqlite3.OperationalError:
+                return "—"
+        ns = NOTIFY_STATE
+        d0 = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        last = cnt("SELECT MAX(ts) FROM log")
+        items = [
+            ("Последнее сообщение в боте", _ts(last) if isinstance(last, (int, float)) else "—"),
+            ("Сообщений сегодня", cnt("SELECT COUNT(*) FROM log WHERE ts >= %d" % int(d0))),
+            ("Сообщений всего", cnt("SELECT COUNT(*) FROM log")),
+            ("Лидов всего", cnt("SELECT COUNT(*) FROM leads")),
+            ("Уведомления менеджеру", ("включены" if ns["on"] else "выключены") + f' · отправлено с запуска: {ns["sent"]}'),
+            ("Ошибка уведомлений", ns["err"] or "нет"),
+            ("Целостность базы", db.integrity()),
+            ("Версия базы знаний", db.kb_version_no()),
+            ("Записей в базе знаний", f'{cnt("SELECT COUNT(*) FROM kb WHERE archived=0")} активных · '
+                                      f'{cnt("SELECT COUNT(*) FROM kb WHERE archived=1")} в архиве'),
+            ("Последний бэкап", os.path.basename(_latest_backup() or "") or "нет"),
+        ]
+        body = (_logs_tabs(tab) + '<p class="muted" style="margin:0 0 8px">Если бот молчит, сначала смотри '
+                '«Последнее сообщение в боте». Ошибки самого процесса бота — в Railway → Deploy Logs.</p>'
+                + '<div class="sys">' + "".join(f"<span>{_esc(k)}</span><b>{_esc(v)}</b>" for k, v in items) + "</div>")
+        counter = ""
+    return page("журнал", f'<div class="page">{body}</div>', "logs", "Журнал", counter)
 
 
 @app.get("/health")
