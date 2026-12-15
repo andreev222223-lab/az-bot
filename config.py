@@ -9,7 +9,8 @@ ADMIN_USER = os.getenv("ADMIN_USER", "admin")
 ADMIN_PASS = os.getenv("ADMIN_PASS", "")
 
 VENICE_KEY = os.getenv("VENICE_KEY", "")
-AI_MODEL = os.getenv("AI_MODEL", "deepseek-v4-1-flash-uncensored")
+# AI_MODEL = os.getenv("AI_MODEL", "deepseek-v4-1-flash-uncensored")
+AI_MODEL = os.getenv("AI_MODEL", "qwen-3-8-flash")
 AI_DAILY = int(os.getenv("AI_DAILY", "60"))
 AI_GLOBAL_DAILY = int(os.getenv("AI_GLOBAL_DAILY", "2000"))
 
