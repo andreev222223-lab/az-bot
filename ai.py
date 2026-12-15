@@ -22,7 +22,9 @@ SYS_ANSWER = ("Ты Юлия, менеджер агентства водител
 
 TOPICS = ("value", "price", "scam", "refund", "registry", "exchange", "orig",
           "noexam", "reqs", "guarantee", "paystage", "med", "contract", "docsq",
-          "pause", "friend", "referral", "terms", "cats", "docs")
+          "pause", "friend", "referral", "terms", "cats", "docs",
+          "diff", "call", "who", "hours", "payhow", "kids",
+          "lang", "included", "eu", "stazh", "fail", "ro")
 
 ENUMS = ("\n"
          "country — страна, где клиент ЖИВЁТ: PL|DE|LT|RO|MD|UA|BY|KZ|RU|BE|NL|OTHER\n"
@@ -319,7 +321,7 @@ async def extract(text, lead, stage, allowed, hist=None):
 async def answer(question, lead, facts, hist=None):
     prompt = ("Ответь на вопрос клиента 1–2 фразами, только фактами из блока «Факты». "
               "Новых цифр не выдумывай, без «предоплаты», женские формы. "
-              "Если факта нет — скажи, что уточнишь у менеджера.\n"
+              "Если факта нет — скажи, что уточнишь у коллеги.\n"
               + _ctx(lead) + "\nФакты:\n" + facts[:8000]
               + "\nВопрос: " + (question or "")[:300])
     try:
