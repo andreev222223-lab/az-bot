@@ -1,4 +1,4 @@
-"""db.py — SQLite: WAL, ретраи, бэкапы, база знаний (2А: архив, история; 2Б: цены)."""
+"""db.py — SQLite: WAL, ретраи, бэкапы, база знаний (этап 2А: архив, история, версия)."""
 import os
 import sqlite3
 import threading
@@ -12,10 +12,11 @@ _READY_LOCK = threading.Lock()
 
 FUNNEL = ("country", "basis", "has", "lic", "cats", "age", "exp", "target", "geo",
           "phone", "price_sent", "docs", "miss", "fix", "confirm_sent", "pay_sent",
-          "human_until", "score")
+          "human_until", "score", "warn21_sent")
 
 # числовые счётчики: при сбросе обнуляются, а не в NULL
-ZERO = {"price_sent", "docs", "miss", "fix", "confirm_sent", "pay_sent", "human_until", "score"}
+ZERO = {"price_sent", "docs", "miss", "fix", "confirm_sent", "pay_sent", "human_until",
+        "score", "warn21_sent"}
 
 # новые колонки kb: только ADD COLUMN, повторный запуск безопасен
 KB_COLS = (("kind", "TEXT DEFAULT 'answer'"), ("key", "TEXT"), ("verbatim", "INTEGER DEFAULT 0"),
@@ -23,25 +24,6 @@ KB_COLS = (("kind", "TEXT DEFAULT 'answer'"), ("key", "TEXT"), ("verbatim", "INT
 
 # записи этих типов нельзя архивировать и удалять (тексты шагов воронки)
 PROTECTED_KINDS = {"flow"}
-
-# цены: ровно то, что лежит в config.PRICE и bot.price_text(), без выдумок.
-# price_other в таблицу не кладём: там пусто, и это «цену называет менеджер».
-PRICE_SEED = (
-    ("price_be", "Бельгия", 2650, "EUR"),
-    ("price_by", "Беларусь", 2300, "EUR"),
-    ("price_cap", "Надбавка за категорию", 200, "EUR"),
-    ("price_de", "Германия", 2650, "EUR"),
-    ("price_kz", "Казахстан", 2300, "EUR"),
-    ("price_lt", "Литва", 2300, "EUR"),
-    ("price_md", "Молдова", 2000, "EUR"),
-    ("price_nl", "Нидерланды", 2650, "EUR"),
-    ("price_pl_max", "Польша, до", 1100, "EUR"),
-    ("price_pl_min", "Польша, от", 900, "EUR"),
-    ("price_prof", "Профессиональная категория, от", 6500, "EUR"),
-    ("price_ro", "Румыния", 2000, "EUR"),
-    ("price_ru", "Россия", 2300, "EUR"),
-    ("price_ua", "Украина", 2000, "EUR"),
-)
 
 
 def conn():
@@ -172,14 +154,6 @@ def _kb_migrate():
         conn().execute("UPDATE kb SET archived=0 WHERE archived IS NULL")
 
 
-def _prices_seed():
-    """INSERT OR IGNORE: правки менеджера переживают деплой, повторный запуск безопасен."""
-    now = int(time.time())
-    for k, title, amount, cur in PRICE_SEED:
-        conn().execute("INSERT OR IGNORE INTO prices(key,title,amount,currency,updated_at) "
-                       "VALUES(?,?,?,?,?)", (k, title, amount, cur, now))
-
-
 def init():
     c = conn()
     c.execute("""CREATE TABLE IF NOT EXISTS leads(
@@ -188,7 +162,8 @@ def init():
         target TEXT, geo TEXT, phone TEXT, price_sent INTEGER DEFAULT 0,
         docs INTEGER DEFAULT 0, miss INTEGER DEFAULT 0, fix INTEGER DEFAULT 0,
         sim INTEGER DEFAULT 0, status TEXT DEFAULT 'bot', human_until INTEGER DEFAULT 0,
-        score INTEGER DEFAULT 0, created INTEGER, updated INTEGER)""")
+        score INTEGER DEFAULT 0, warn21_sent INTEGER DEFAULT 0,
+        created INTEGER, updated INTEGER)""")
     c.execute("""CREATE TABLE IF NOT EXISTS log(
         id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, who TEXT, txt TEXT, ts INTEGER)""")
     c.execute("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)")
@@ -219,7 +194,8 @@ def migrate():
     cols = _cols()
     for k, t in (("phone", "TEXT"), ("status", "TEXT DEFAULT 'bot'"), ("score", "INTEGER DEFAULT 0"),
                  ("human_until", "INTEGER DEFAULT 0"), ("confirm_sent", "INTEGER DEFAULT 0"),
-                 ("pay_sent", "INTEGER DEFAULT 0"), ("taken_by", "TEXT"), ("lic", "TEXT")):
+                 ("pay_sent", "INTEGER DEFAULT 0"), ("taken_by", "TEXT"), ("lic", "TEXT"),
+                 ("warn21_sent", "INTEGER DEFAULT 0")):
         if k not in cols:
             try:
                 conn().execute("ALTER TABLE leads ADD COLUMN " + k + " " + t)
@@ -564,7 +540,46 @@ def kb_replace_text(find, repl, where, ids=None):
 # Бот в 2Б на них ещё не переключён (это 2Г): здесь только хранение, история и price_text().
 
 CURRENCIES = {"EUR": "€", "UAH": "грн", "USD": "$"}
-PRICE_MAX = 1000000
+PRICE_MAX = 1_000_000
+
+# пустой по смыслу ключ: цену называет менеджер, в таблице ему нечего хранить
+PRICE_VIRTUAL = {"price_other"}
+
+# начальные значения. INSERT OR IGNORE: на существующей базе уже правленые цены не затираются.
+PRICE_SEED = (
+    ("price_de", "Германия", 2650, "EUR"),
+    ("price_be", "Бельгия", 2350, "EUR"),
+    ("price_nl", "Нидерланды", 2450, "EUR"),
+    ("price_pl_min", "Польша, от", 1800, "EUR"),
+    ("price_pl_max", "Польша, до", 2200, "EUR"),
+    ("price_lt", "Литва", 1600, "EUR"),
+    ("price_ro", "Румыния", 1400, "EUR"),
+    ("price_md", "Молдова", 1200, "EUR"),
+    ("price_ua", "Украина", 900, "EUR"),
+    ("price_by", "Беларусь", 1100, "EUR"),
+    ("price_kz", "Казахстан", 1300, "EUR"),
+    ("price_ru", "Россия", 1500, "EUR"),
+    ("price_cap", "Надбавка", 200, "EUR"),
+    ("price_prof", "Профессиональные права", 3500, "EUR"),
+)
+
+
+def _prices_seed():
+    """Создаёт таблицы цен и добивает отсутствующие ключи. Повторный вызов ничего не ломает."""
+    c = conn()
+    c.execute("""CREATE TABLE IF NOT EXISTS prices(
+        key TEXT PRIMARY KEY, title TEXT, amount INTEGER, currency TEXT, updated_at INTEGER)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS prices_versions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, title TEXT, amount INTEGER, currency TEXT,
+        ts INTEGER, action TEXT)""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_pv ON prices_versions(key)")
+    now = int(time.time())
+    for k, t, a, cur in PRICE_SEED:
+        try:
+            c.execute("INSERT OR IGNORE INTO prices(key,title,amount,currency,updated_at) "
+                      "VALUES(?,?,?,?,?)", (k, t, a, cur, now))
+        except sqlite3.OperationalError:
+            pass          # параллельный старт уже вставил строку
 
 
 class PriceError(ValueError):
@@ -574,8 +589,8 @@ class PriceError(ValueError):
 def price_clean(key, title, amount, currency):
     """Проверка ввода. Сервер не верит форме: 0, пусто, минус и мусор не пройдут."""
     key = (key or "").strip().lower()
-    if not key or len(key) > 40 or not all((ch.isalnum() and ch.isascii()) or ch == "_" for ch in key):
-        raise PriceError("ключ: латиница, цифры и _, например price_b")
+    if not key or len(key) > 40 or not all(ch.isalnum() and ch.isascii() or ch == "_" for ch in key):
+        raise PriceError("ключ: латиница, цифры и _ (например price_b)")
     title = (title or "").strip()[:120] or key
     try:
         amount = int(str(amount).replace(" ", "").replace("\u00a0", ""))
@@ -625,7 +640,7 @@ def price_set(key, title, amount, currency, action="edit"):
             raise PriceError("нет цены %s" % key)
         row = dict(r)
         if (row["title"], row["amount"], row["currency"]) == (title, amount, currency):
-            return 0
+            return 0          # значение то же — ни версии, ни записи в истории
         _price_snap(c, row, action)
         c.execute("UPDATE prices SET title=?, amount=?, currency=?, updated_at=? WHERE key=?",
                   (title, amount, currency, int(time.time()), key))
@@ -651,16 +666,18 @@ def price_revert(vid):
 
 
 def price_fmt(amount, currency):
-    """Ровно как печатает бот сейчас: число, пробел, знак. Без разрядов — так в текстах."""
-    if amount is None:
-        return ""
-    cur = (currency or "EUR").upper()
-    if cur == "USD":
-        return "$%d" % int(amount)
-    return "%d %s" % (int(amount), CURRENCIES.get(cur, "€"))
+    """2650, EUR -> «2650 €». Ровно как печатает бот: без разрядов и без неразрывных пробелов."""
+    n = int(amount)
+    if currency == "USD":
+        return "$%d" % n
+    return "%d %s" % (n, CURRENCIES.get(currency, currency))
 
 
 def price_text(key):
+    """Готовая строка для подстановки {price_…}.
+    Пустая строка — ключ не задан или цену называет менеджер (price_other)."""
+    if not key or key in PRICE_VIRTUAL:
+        return ""
     r = price_get(key)
     return price_fmt(r["amount"], r["currency"]) if r else ""
 
